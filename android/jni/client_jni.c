@@ -217,6 +217,12 @@ JNIEXPORT jlong JNICALL Java_top_fastp2p_cclient_NativeClient_create(JNIEnv *env
     return (jlong)(intptr_t)b;
 }
 
+JNIEXPORT void JNICALL Java_top_fastp2p_cclient_NativeClient_setUnderlayNetwork(
+        JNIEnv *env, jclass cls, jint family, jlong network, jint index) {
+    (void)env; (void)cls;
+    fastp2p_android_set_underlay_network(family, (uint64_t)network, index > 0 ? (unsigned)index : 0);
+}
+
 JNIEXPORT jint JNICALL Java_top_fastp2p_cclient_NativeClient_start(JNIEnv *env, jclass cls,
                                                                       jlong handle) {
     (void)cls;

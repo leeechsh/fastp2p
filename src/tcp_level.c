@@ -163,7 +163,7 @@ void fp_tcp_level_start(fp_tcp_level *state) {
         if (!op_bind(state->dialer, &any.u.sa, any.len))
             state->local_port = state->fixed_port;
     }
-    if (op_connect(state->dialer, &state->server.u.sa, state->server.len) &&
+    if (op_underlay_connect(state->dialer, &state->server.u.sa, state->server.len) &&
         errno != EINPROGRESS) {
         TRACE("connect failed errno=%d", errno);
         fp_tcp_level_close(state);
@@ -186,7 +186,8 @@ static int listen_here(fp_tcp_level *state) {
     any.len = family == AF_INET6 ? sizeof(any.u.in6) : sizeof(any.u.in);
     op_addr_set_port(&any, state->local_port);
     state->listener = op_socket_open(family, SOCK_STREAM, 0);
-    if (state->listener < 0 || shareable(state->listener))
+    if (state->listener < 0 || op_pin_public_peer(state->listener, &state->server.u.sa, state->server.len) ||
+        shareable(state->listener))
         return -1;
     if (op_bind(state->listener, &any.u.sa, any.len)) {
         TRACE("bind failed on port %u errno=%d", (unsigned)state->local_port, errno);

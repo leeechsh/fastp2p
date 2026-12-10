@@ -114,6 +114,16 @@ int op_close_reset(op_socket fd);
 int op_shutdown_write(op_socket fd);
 int op_bind(op_socket fd, const struct sockaddr *address, op_socklen length);
 int op_connect(op_socket fd, const struct sockaddr *address, op_socklen length);
+/* Peer transport/NAT only. Application forwarding and WSS use normal I/O. */
+#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)
+#define FP_SCOPED_UNDERLAY 1
+#endif
+int op_underlay_physical_enabled(void);
+uint64_t op_underlay_path_id(int family);
+int op_pin_public_peer(op_socket fd, const struct sockaddr *peer, op_socklen len);
+int op_underlay_connect(op_socket fd, const struct sockaddr *peer, op_socklen len);
+op_ssize op_underlay_sendto(op_socket fd, const void *data, size_t size, int flags,
+                            const struct sockaddr *peer, op_socklen len);
 int op_listen(op_socket fd, int backlog);
 int op_getsockname(op_socket fd, struct sockaddr *address, op_socklen *length);
 int op_getpeername(op_socket fd, struct sockaddr *address, op_socklen *length);

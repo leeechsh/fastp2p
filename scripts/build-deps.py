@@ -114,7 +114,8 @@ elif args.target.startswith('android-'):
     ndk=Path(args.ndk).resolve()
     if not (ndk/'build/cmake/android.toolchain.cmake').exists(): raise SystemExit('Provide --ndk or ANDROID_NDK_HOME')
     abi=args.target.removeprefix('android-')
-    toolbin=ndk/'toolchains/llvm/prebuilt/linux-x86_64/bin'
+    host='darwin-x86_64' if sys.platform=='darwin' else 'linux-x86_64'
+    toolbin=ndk/'toolchains/llvm/prebuilt'/host/'bin'
     environment['ANDROID_NDK_ROOT']=str(ndk)
     environment['PATH']=str(toolbin)+os.pathsep+environment['PATH']
     environment['AR']=str(toolbin/'llvm-ar')

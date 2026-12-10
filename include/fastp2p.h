@@ -154,6 +154,14 @@ FASTP2P_API int fastp2p_client_stop(fastp2p_client *client);
 FASTP2P_API void fastp2p_client_destroy(fastp2p_client *client);
 FASTP2P_API fastp2p_state fastp2p_client_state(const fastp2p_client *client);
 FASTP2P_API const char *fastp2p_client_last_error(const fastp2p_client *client);
+#if defined(__ANDROID__)
+/* Call on the native start/step thread for each family. The Android app
+ * supplies ConnectivityManager's non-VPN Network handle and its route's
+ * interface index. Zero means that family currently has no usable network.
+ * Pass -1 for ipv6 to clear both families and resume system routing.
+ * Embedders that never opt in keep Android's application routing. */
+FASTP2P_API void fastp2p_android_set_underlay_network(int ipv6, uint64_t network, unsigned index);
+#endif
 FASTP2P_API uint32_t fastp2p_abi_version(void);
 FASTP2P_API const char *fastp2p_version(void);
 #ifdef __cplusplus

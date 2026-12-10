@@ -5,6 +5,7 @@ final class NativeClient {
     static { System.loadLibrary("fastp2p_jni"); }
     private NativeClient() {}
     static native long create(byte[] jsonUtf8, String decimalToken, String caPath, Object listener);
+    static native void setUnderlayNetwork(int family, long network, int index);
     static native int start(long handle);
     static native int attachSdwanTun(long handle, int fd);
     static native int replaceSdwanTun(long handle, int fd);

@@ -574,7 +574,7 @@ static void slot_launch(fp_tcp_family *k, int family, uint64_t now) {
     s->phase = 2;
     ++k->inflight;
     if (k->inflight > k->peak_inflight) k->peak_inflight = k->inflight;
-    if (op_connect(s->fd, &k->targets[index].address.u.sa,
+    if (op_underlay_connect(s->fd, &k->targets[index].address.u.sa,
                    k->targets[index].address.len) && errno != EINPROGRESS)
         slot_release(k, s);
 }

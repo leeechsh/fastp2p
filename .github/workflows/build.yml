@@ -285,6 +285,14 @@ jobs:
         run: |
           & build/windows/fastp2p.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Public peer socket routing on Windows
+        shell: pwsh
+        run: |
+          & build/windows/test-underlay.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:FASTP2P_UNDERLAY = 'system'
+          & build/windows/test-underlay.exe
+          exit $LASTEXITCODE
       - name: Windows startup, pipes and logs
         shell: pwsh
         run: |

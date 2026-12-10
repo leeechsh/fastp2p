@@ -57,6 +57,22 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 
 **配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
 
+### 公网打洞使用哪个网络出口？
+
+公网 NAT/STUN 探测、TCP 打洞和 UDP/QUIC 对端流量默认按 IPv4、IPv6 分别选出口。共享 UDP 端口按报文选接口，仍可接收局域网数据。网关登录（WSS）、普通应用转发、回环、私网和共享地址段 `100.64.0.0/10` 沿用原有路由。
+
+| 平台 | 默认选择 |
+| --- | --- |
+| macOS | 从该地址族的默认路由选择 Wi-Fi 或以太网接口。 |
+| Linux / OpenWrt | 选择主路由表中 metric 最低的可用 WAN 默认路由，支持物理网卡及常见 VLAN、网桥、PPPoE 等三层出口。IPv6 源前缀路由需在该接口上有匹配的本机地址。 |
+| Windows | 从已连接的硬件接口中，选择默认路由 metric 与接口 metric 之和最小的出口。 |
+| Android 应用 | 分别选择有对应默认路由的非 VPN 网络，优先当前活动网络。独占连接使用 Android 的网络句柄，共享 UDP 报文指定接口。 |
+
+出口变化后，客户端会在当前打洞尝试结束后重新探测 NAT。找不到合适的出口或系统禁止绑定时，该族的公网尝试会失败。此功能不修改系统路由、防火墙或 mihomo 配置。Linux 仅在其他策略表中配置 WAN、Windows 仅有虚拟网卡、或有意让打洞经过 VPN 时，可改用系统路由。
+
+- macOS、Linux/OpenWrt、Windows 可在启动**客户端进程**前设置环境变量 `FASTP2P_UNDERLAY=system`。作为服务运行时，应设置服务进程的环境。
+- Android 应用可在接入配置的 `network` 对象中设置 `"UnderlayRouting": "system"`；下次启动生效。使用 Android C SDK 自行嵌入时，可在执行 start/step 的线程调用 `fastp2p_android_set_underlay_network` 指定网络。未调用的宿主沿用系统路由。
+
 ## 查看日志
 
 | 平台 | 实时日志命令 | 

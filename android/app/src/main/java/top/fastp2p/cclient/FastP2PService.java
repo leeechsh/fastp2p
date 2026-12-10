@@ -361,6 +361,9 @@ public final class FastP2PService extends VpnService {
                 if (stopping.get()) break;
                 managedReady = !effectiveManaged.has("sdwan") || sdwan == null ||
                         (tun != null && (!exportingSubnet || tun.root));
+                JSONObject network = enrollmentConfig.getJSONObject("network");
+                UnderlayNetwork underlay = new UnderlayNetwork(this, "system".equals(network.optString("UnderlayRouting")));
+                underlay.refresh();
                 if (NativeClient.enableConfigPush(handle) != 0) throw new IllegalStateException();
                 if ((tun != null && NativeClient.attachSdwanTun(handle, tun.device.getFd()) != 0) ||
                         NativeClient.start(handle) != 0) {
@@ -382,7 +385,6 @@ public final class FastP2PService extends VpnService {
                     }
                     throw new IllegalStateException();
                 }
-                JSONObject network = enrollmentConfig.getJSONObject("network");
                 int portToSave = network.optInt("PublicIPPort") == 0 ? NativeClient.publicPort(handle) : 0;
                 long deadline = SystemClock.elapsedRealtime() + 30000;
                 boolean dnsMounted = false;
@@ -394,6 +396,7 @@ public final class FastP2PService extends VpnService {
                         restart = true;
                         break;
                     }
+                    underlay.refresh();
                     int step = NativeClient.step(handle);
                     restart = step == NativeClient.STEP_RESTART_REQUESTED;
                     if (step != 0 && !restart) throw new IllegalStateException();

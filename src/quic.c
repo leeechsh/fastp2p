@@ -391,6 +391,10 @@ static opq *create(op_socket fd, const struct sockaddr *peer, op_socklen peer_le
     opq *q = calloc(1, sizeof(*q));
     if (!q)
         return NULL;
+    if (!shared && op_pin_public_peer(fd, peer, peer_len)) {
+        free(q);
+        return NULL;
+    }
     q->fd = fd;
     q->server = server;
     q->shared = shared;
@@ -472,11 +476,11 @@ static int send_packet_to(opq *q, const struct sockaddr *peer, op_socklen peer_l
                           const uint8_t *data, size_t len) {
     op_ssize n;
     do {
-        n = op_sendto(q->fd, data, len, MSG_DONTWAIT, peer, peer_len);
+        n = op_underlay_sendto(q->fd, data, len, MSG_DONTWAIT, peer, peer_len);
     } while (n < 0 && errno == EINTR);
     if (n < 0 && is_transient_icmp_err(errno)) {
         do {
-            n = op_sendto(q->fd, data, len, MSG_DONTWAIT, peer, peer_len);
+            n = op_underlay_sendto(q->fd, data, len, MSG_DONTWAIT, peer, peer_len);
         } while (n < 0 && errno == EINTR);
         if (n < 0 && is_transient_icmp_err(errno))
             return 0;

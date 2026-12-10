@@ -90,6 +90,9 @@ static int socket_error(void) {
     }
     return -1;
 }
+int op_winsock_error(void) {
+    return socket_error();
+}
 struct once_call {
     void (*function)(void);
 };
