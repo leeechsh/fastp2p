@@ -160,6 +160,8 @@ enum { TCP_PUNCH_AUTO, TCP_PUNCH_OPENER, TCP_PUNCH_DIALER };
 #define UDP_PUNCH_EXTRA_WINDOW 4
 #define UDP_BLADE_PROBES_MAX 16u
 #define UDP_BLADE_SAMPLE_DEADLINE_MS 600u
+#define UDP_POOL_WARM_WAIT (320 * MS)
+#define UDP_POOL_WARM_MIN 6u
 #define UDP_BLADE_ARRAY 64u
 #define UDP_BLADE_CLIENT_ARRAY 128u
 #define UDP_BLADE_STRIDE 32u
@@ -552,7 +554,7 @@ typedef struct {
     udp_blade_sample udp_sample;
     tcp_blade udp_pool_blades[TCP_POOL_ADDR_MAX];
     unsigned udp_pool_blade_count;
-    int udp_pool_degraded;
+    int udp_pool_degraded, udp_pool_prewarmed;
     tcp_blade peer_udp_blades[TCP_POOL_ADDR_MAX];
     unsigned peer_udp_blade_count;
     uint64_t peer_udp_blades_at;
@@ -3788,6 +3790,41 @@ static int required_family_failed(fastp2p_client *c, int index, int family, cons
     close_tunnel(c, index, reason);
     return 1;
 }
+/* Read only validated replies from the in-flight STUN round. The normal
+ * collector still owns its socket, retry schedule and final NAT classification. */
+static int udp_pool_warming(const fastp2p_client *c, const tunnel *t) {
+    return c->udp_pool_probe_active && !c->udp_pool_witness_count &&
+           c->udp_pool_probe_count >= UDP_POOL_WARM_MIN &&
+           !c->tcp_nat.family[OP_FAM_V4].collected &&
+           (sym_window_kind(c->nat[OP_FAM_V4].type) ||
+            (c->nat[OP_FAM_V4].dep_phase && !c->nat_override)) &&
+           t->transport == FASTP2P_TRANSPORT_QUIC && !t->lan && !t->relay_wait &&
+           !t->ipv6_only && !strcmp(t->mode, "udppunch") &&
+           /* A responder initially sets udp_direct_port on a capability offer.
+            * probe_complete() clears it for hard NAT without a public mapping. */
+           (!t->udp_direct_port || (!t->initiator && !t->udp_reverse_port &&
+             !c->mapped_listener.udp && !c->stun.no_nat)) &&
+           fastp2p_env_enabled("FASTP2P_UDP_RECOVERY", 1) &&
+           fastp2p_env_enabled("FASTP2P_UDP_PREWARM", 1);
+}
+
+static unsigned udp_pool_warm_replies(const fastp2p_client *c) {
+    const op_addr *first = NULL;
+    unsigned replies = 0;
+    int multi_ip = 0, multi_port = 0;
+    for (unsigned i = 0; i < c->udp_pool_probe_count; ++i) {
+        if (!c->udp_pool_probe_done[i])
+            continue;
+        const op_addr *a = &c->udp_pool_probe_mapped[i];
+        if (!first)
+            first = a;
+        multi_ip |= !same_host(a, first);
+        multi_port |= op_addr_port(a) != op_addr_port(first);
+        ++replies;
+    }
+    return multi_ip && multi_port && replies >= UDP_POOL_WARM_MIN ? replies : 0;
+}
+
 static int probe_round(fastp2p_client *c, int index, uint64_t now) {
     tunnel *t = &c->tunnels[index];
     int pending = 0, answered = 0;
@@ -3946,6 +3983,17 @@ static int probe_round(fastp2p_client *c, int index, uint64_t now) {
                 (!p->sample_udp_ports || (p->udp_ports[1] && p->udp_ports[2] && p->udp_ports[3]) ||
                  now - p->last_rx >= UDP_MAPPING_SAMPLE_WAIT ||
                  now + UDP_MAPPING_SAMPLE_WAIT >= probe_deadline)) {
+                /* Keep PROBE_UDP pending without blocking other tunnels or
+                 * extending the mapping deadline. Do not delay a usable IPv6 path. */
+                if (family == OP_FAM_V4 && !other_ok &&
+                    now < p->last_rx + UDP_POOL_WARM_WAIT &&
+                    now + UDP_POOL_WARM_WAIT < probe_deadline &&
+                    udp_pool_warming(c, t) &&
+                    /* The first two gateway ports can agree while a second
+                     * destination is still being checked. Wait for its verdict
+                     * even if this probe began without sample_udp_ports. */
+                    (!sym_window_kind(c->nat[family].type) || !udp_pool_warm_replies(c)))
+                    continue;
                 if (family == OP_FAM_V6)
                     c->gw_v6_probe_dead_until = 0;
                 probe_close_aux(p);
@@ -6395,6 +6443,15 @@ static uint16_t udp_blade_center_port(const tcp_blade *blade, double elapsed_s) 
     int32_t drift = blade->rate > 0 ? (int32_t)((double)blade->rate * elapsed_s + 0.5) : 0;
     return tcp_port_wrap_add(blade->port, drift);
 }
+/* A first STUN sample has no rate history. Interleave the local window
+ * with forward positions spaced one candidate array apart. The source
+ * mapping can move by an entire burst while the peers exchange endpoints. */
+static uint16_t udp_warm_port(uint16_t base, unsigned step, unsigned k) {
+    int32_t phase = (int32_t)(step / 2u);
+    if (step & 1u)
+        phase = -phase - 1;
+    return tcp_port_wrap_add(base, (int32_t)((k / 2u + 1u) * UDP_BLADE_SYM_ARRAY) + phase);
+}
 static uint16_t udp_blade_comb_port_strided(const tcp_blade *blade, double elapsed_s,
                                             unsigned pass, unsigned slot_idx, uint32_t stride) {
     if (!stride)
@@ -8657,7 +8714,11 @@ static int announce_sym_window(fastp2p_client *c, tunnel *t, json_object *j, int
         t->own_sym_alt_base = alternate;
         op_ju(j, "symAltBase", alternate);
     } else if (kind == 1 && index == OP_FAM_V4 &&
-               (fast_escalate || own_dual_seq || udp_probe_exceeds_easy_window(&t->probes[index]))) {
+               (fast_escalate || own_dual_seq ||
+                (t->udp_pool_prewarmed && t->udp_pool_blade_count >= 2u) ||
+                udp_probe_exceeds_easy_window(&t->probes[index]))) {
+        /* Gateway-only sampling can look sequential before the multi-IP
+         * STUN round finishes. Escalate this tunnel, not global NAT state. */
         kind = 2;
         op_ju(j, "symEscalated", 1);
     }
@@ -14176,6 +14237,15 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
                 }
             }
             c->login_ok = 1;
+            /* Overlap the first witness batch with gateway reporting. Reuse
+             * the shared probe instead of launching one batch per peer. */
+            if (!c->validate_only && c->sdwan && c->sdwan->peer_count &&
+                c->sdwan->transport == FASTP2P_TRANSPORT_QUIC &&
+                !c->udp_pool_probe_active && !c->udp_pool_witness_count &&
+                (sym_window_kind(c->nat[OP_FAM_V4].type) || c->nat[OP_FAM_V4].dep_phase) &&
+                fastp2p_env_enabled("FASTP2P_UDP_RECOVERY", 1) &&
+                fastp2p_env_enabled("FASTP2P_UDP_PREWARM", 1))
+                udp_pool_probe_start(c, mono());
             c->gateway_failures = 0;
             c->gateway_tcp_probe_v2 = op_integer(j, "tcpProbeV2") == 1;
             c->gateway_tcp_probe_v3 = op_integer(j, "tcpProbeV3") == 1;
@@ -16244,7 +16314,23 @@ static uint16_t udp_dyadic_comb_port(tunnel *t, unsigned idx) {
 static int udp_blade_sample_start(fastp2p_client *c, tunnel *t, uint64_t now) {
     const fp_tcp_family *cat = &c->tcp_nat.family[OP_FAM_V4];
     int have_tcp = cat->collected && cat->samples >= 2;
-    int have_udp = c->udp_pool_witness_count >= 2;
+    const op_addr *targets = c->udp_pool_witnesses;
+    const op_addr *mapped = c->udp_pool_witness_mapped;
+    unsigned count = c->udp_pool_witness_count;
+    unsigned warm = udp_pool_warming(c, t) ? udp_pool_warm_replies(c) : 0;
+    t->udp_pool_prewarmed = warm != 0;
+    if (warm) {
+        /* Unanswered slots are zeroed by udp_pool_probe_start(). Use the
+         * same-index target only for a fresh per-tunnel sample. */
+        targets = c->udp_pool_probe_targets;
+        mapped = c->udp_pool_probe_mapped;
+        count = c->udp_pool_probe_count;
+        char note[128];
+        snprintf(note, sizeof(note), "UDP pool prewarm: sampling from %u/%u STUN replies",
+                 warm, count);
+        emit(c, FASTP2P_EVENT_TUNNEL, t->id, 0, note);
+    }
+    int have_udp = count >= 2;
     if (!have_tcp && !have_udp)
         return 0;
     op_addr blades[TCP_POOL_ADDR_MAX];
@@ -16265,16 +16351,16 @@ static int udp_blade_sample_start(fastp2p_client *c, tunnel *t, uint64_t now) {
         }
     }
     if (have_udp) {
-        for (unsigned i = 0; i < c->udp_pool_witness_count && i < FP_TCP_PROBE_MAX &&
+        for (unsigned i = 0; i < count && i < FP_TCP_PROBE_MAX &&
                              blade_count < TCP_POOL_ADDR_MAX; ++i) {
-            if (!c->udp_pool_witness_mapped[i].len || !op_addr_port(&c->udp_pool_witness_mapped[i]))
+            if (!mapped[i].len || !op_addr_port(&mapped[i]))
                 continue;
             unsigned k;
             for (k = 0; k < blade_count; ++k)
-                if (same_host(&blades[k], &c->udp_pool_witness_mapped[i]))
+                if (same_host(&blades[k], &mapped[i]))
                     break;
             if (k == blade_count) {
-                blades[blade_count] = c->udp_pool_witness_mapped[i];
+                blades[blade_count] = mapped[i];
                 op_addr_set_port(&blades[blade_count], 0);
                 ++blade_count;
             }
@@ -16669,16 +16755,16 @@ static int udp_blade_sample_start(fastp2p_client *c, tunnel *t, uint64_t now) {
             continue;
         }
         unsigned added = 0;
-        for (unsigned i = 0; have_udp && i < c->udp_pool_witness_count && added < 2 &&
+        for (unsigned i = 0; have_udp && i < count && added < 2 &&
                              t->udp_sample.probe_count < UDP_BLADE_PROBES_MAX; ++i) {
-            if (!same_host(&c->udp_pool_witness_mapped[i], &blades[b]))
+            if (!mapped[i].len || !same_host(&mapped[i], &blades[b]))
                 continue;
-            uint16_t dport = op_addr_port(&c->udp_pool_witnesses[i]);
+            uint16_t dport = op_addr_port(&targets[i]);
             if (!dport || dport == 27180 || dport == 27181)
                 continue;
             int dup = 0;
             for (unsigned p = 0; p < t->udp_sample.probe_count; ++p)
-                if (op_addr_equal(&t->udp_sample.target[p], &c->udp_pool_witnesses[i]) &&
+                if (op_addr_equal(&t->udp_sample.target[p], &targets[i]) &&
                     op_addr_port(&t->udp_sample.target[p]) == dport) {
                     dup = 1;
                     break;
@@ -16692,7 +16778,7 @@ static int udp_blade_sample_start(fastp2p_client *c, tunnel *t, uint64_t now) {
             size_t rlen = fp_stun_request(req, sizeof(req), t->udp_sample.tid[pi], 0, 0);
             if (!rlen)
                 continue;
-            op_addr dst = c->udp_pool_witnesses[i];
+            op_addr dst = targets[i];
             if (op_sendto(fd, req, rlen, MSG_DONTWAIT, &dst.u.sa, dst.len) < 0)
                 continue;
             t->udp_sample.target[pi] = dst;
@@ -18527,7 +18613,13 @@ static void tick_udp_punch(fastp2p_client *c, int ti, uint64_t now) {
                                                             : UDP_BLADE_SYM_RX_SPAN;
                     unsigned sent = 0;
                     for (unsigned d = 0; d < rx_span; ++d) {
-                        uint16_t dport = udp_blade_sym_rx_port(t, pass, elapsed_s, d, rx_span);
+                        /* For address-dependent mappings keep a small part of
+                         * each burst on the advertised port. With no rate
+                         * history the default drift can miss it entirely. */
+                        uint16_t dport = t->path_check && t->udp_pool_prewarmed &&
+                                         t->peer_udp_addr_only && d < (pass ? 4u : 16u)
+                                             ? op_addr_port(&peer)
+                                             : udp_blade_sym_rx_port(t, pass, elapsed_s, d, rx_span);
                         if (!dport)
                             continue;
                         op_addr cdst = peer;
@@ -18924,8 +19016,18 @@ static void tick_udp_punch(fastp2p_client *c, int ti, uint64_t now) {
                             op_addr dst = t->peer_udp_blades[b].addr;
                             op_addr_set_port(&dst, port);
                             unsigned si = total_socks > 1u ? ((k + step * 5u) % total_socks) : 0u;
-                            op_socket sfd = si == 0u ? t->fd : t->udp_candidates[si - 1u];
-                            if (!udp_packet(sfd, &dst, 4, 0, message))
+                            if (t->path_check && t->udp_pool_prewarmed && t->udp_own_addr_only) {
+                                /* Keep half the original dense probes and
+                                 * reuse the announced socket for the outer comb. */
+                                if ((k & 1u) && !t->peer_udp_blades[b].rate) {
+                                    op_addr_set_port(&dst, udp_warm_port(t->peer_udp_blades[b].port,
+                                                                          step, k));
+                                    si = 0;
+                                } else if (!pass) {
+                                    si = 0;
+                                }
+                            }
+                            if (!udp_path_send(t, si, &dst, message))
                                 ++sent;
                         }
                     }
