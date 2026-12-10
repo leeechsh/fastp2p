@@ -1087,6 +1087,40 @@ static void cidr(char text[19], uint32_t address, unsigned bits) {
              (unsigned)(address & 255), bits);
 }
 
+/* An ACCEPT in iptables or a different nft base chain cannot override fw4's
+ * final reject. Keep explicit administrator rules ahead of this exception. */
+#define FW4_ECHO_TAG "comment \"fastp2p_sdwan_echo\""
+
+static int linux_fw4_echo_sync(const fp_sdwan *state, const char *nft) {
+    char buf[8192], position[48] = "";
+    char *list[] = {"nft", "-a", "-n", "list chain inet fw4 input", NULL};
+    if (run_cmd_stdout(nft, list, buf, sizeof(buf)) || strlen(buf) == sizeof(buf) - 1)
+        return -1; /* Never add a duplicate based on an incomplete listing. */
+    if (strstr(buf, FW4_ECHO_TAG))
+        return 0;
+    for (const char *p = buf; *p;) {
+        const char *nl = strchr(p, '\n');
+        unsigned long handle;
+        if (sscanf(p, " jump handle_reject # handle %lu", &handle) == 1) {
+            snprintf(position, sizeof(position), "position %lu ", handle);
+            break;
+        }
+        if (!nl)
+            break;
+        p = nl + 1;
+    }
+    /* With a DROP policy and no terminal reject, append after the zone rules. */
+    char src[19], dst[19], cmd[320];
+    cidr(src, state->subnet, state->subnet_bits);
+    cidr(dst, state->address, 32);
+    snprintf(cmd, sizeof(cmd),
+             "%s rule inet fw4 input %siifname \"" TUN_NAME "\" ip saddr %s ip daddr %s "
+             "icmp type echo-request counter accept " FW4_ECHO_TAG,
+             position[0] ? "insert" : "add", position, src, dst);
+    char *apply[] = {"nft", cmd, NULL};
+    return run_cmd_capture(nft, apply, NULL, 0);
+}
+
 const char *fp_sdwan_start(fp_sdwan *state) {
     state->error[0] = '\0';
     state->nat_warning[0] = '\0';
@@ -1166,6 +1200,16 @@ const char *fp_sdwan_start(fp_sdwan *state) {
     }
     if (sdwan_has_local_routes(state))
         linux_enable_forwarding_and_nat(state);
+    const char *nft = !access("/sbin/fw4", X_OK) ? nft_command() : NULL;
+    if (nft) {
+        state->fw4_echo = 1;
+        state->fw4_skip_checks = 0;
+        /* Clear stale addresses left by an unclean exit before applying the new subnet. */
+        linux_nft_clean_tagged(nft, "inet", "fw4", "input", FW4_ECHO_TAG);
+        if (linux_fw4_echo_sync(state, nft) && !state->nat_warning[0])
+            snprintf(state->nat_warning, sizeof(state->nat_warning),
+                     "SD-WAN fw4 overlay ping rule unavailable; will retry");
+    }
     return NULL;
 }
 
@@ -1350,6 +1394,17 @@ static int linux_sync_routes(fp_sdwan *state, int check_addr) {
 }
 
 int fp_sdwan_heal(fp_sdwan *state) {
+    /* fw4 reload rebuilds the chain. Check on the existing 5s maintenance
+     * tick, backing off to every third tick while the rule is present. */
+    if (state && state->fd >= 0 && state->fw4_echo) {
+        if (state->fw4_skip_checks)
+            --state->fw4_skip_checks;
+        else {
+            const char *nft = nft_command();
+            if (nft && !linux_fw4_echo_sync(state, nft))
+                state->fw4_skip_checks = 2;
+        }
+    }
     return linux_sync_routes(state, 1);
 }
 
@@ -1404,6 +1459,12 @@ void fp_sdwan_stop(fp_sdwan *state) {
         return;
     (void)fp_sdwan_set_dns(state, 0);
     linux_resolv_conf_clean();
+    if (state->fw4_echo) {
+        const char *nft = nft_command();
+        if (nft)
+            linux_nft_clean_tagged(nft, "inet", "fw4", "input", FW4_ECHO_TAG);
+        state->fw4_echo = 0;
+    }
     linux_cleanup_nat(state);
     if (state->fd >= 0)
         close(state->fd);

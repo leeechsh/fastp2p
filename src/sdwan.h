@@ -75,6 +75,9 @@ typedef struct {
     uint64_t dns_down_at;
     uint64_t dns_retry_at;
     uint64_t route_heal_at;
+#if defined(__linux__) && !defined(__ANDROID__)
+    unsigned char fw4_echo, fw4_skip_checks;
+#endif
     unsigned char route_skipped[FP_SDWAN_MAX_ROUTES];
     unsigned char route_lan_bypass[FP_SDWAN_MAX_ROUTES];
     unsigned char route_installed[FP_SDWAN_MAX_ROUTES];
