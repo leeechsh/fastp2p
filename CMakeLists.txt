@@ -186,6 +186,11 @@ if(BUILD_TESTING AND FASTP2P_BUILD_CLI AND UNIX AND NOT ANDROID AND NOT CMAKE_CR
   target_link_libraries(test-direct-listener PRIVATE fastp2p_cli_core fastp2p_bootstrap)
   add_test(NAME direct-listener COMMAND test-direct-listener)
   set_tests_properties(direct-listener PROPERTIES TIMEOUT 10)
+  add_executable(test-flow-control scripts/test-flow-control.c)
+  target_compile_options(test-flow-control PRIVATE -UNDEBUG)
+  target_link_libraries(test-flow-control PRIVATE fastp2p_cli_core fastp2p_bootstrap)
+  add_test(NAME flow-control COMMAND test-flow-control)
+  set_tests_properties(flow-control PROPERTIES TIMEOUT 30)
 endif()
 
 if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_api.c")

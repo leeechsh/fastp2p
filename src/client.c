@@ -224,6 +224,10 @@ enum { TCP_PUNCH_AUTO, TCP_PUNCH_OPENER, TCP_PUNCH_DIALER };
 #define UDP_HASHED_MULTISEQ_TX_GAP (100 * MS)
 #define WIRE_VERSION FASTP2P_VERSION
 #define WIRE_PROTOCOL "fastp2p2"
+/* Per-connection receive window, announced when both peers support it. It stays
+ * below OP_QUEUE_LIMIT so that a whole window plus framing fits in one queue. */
+#define OVERLAY_WINDOW (OP_QUEUE_LIMIT / 4u * 3u)
+#define OVERLAY_CREDIT_STEP (256u * 1024u)
 #ifdef _WIN32
 #define OP_MSG_TRUNC 0
 #else
@@ -650,6 +654,8 @@ typedef struct {
 typedef struct {
     int used, udp, connected, local_udp, app_index, tunnel_index, waiting, peer_closed;
     int read_eof, peer_eof, write_shutdown;
+    /* TCP payload flow control; peer_window is 0 when the peer lacks it. */
+    uint64_t peer_window, sent, peer_consumed, received, credited;
     op_socket fd;
     uint64_t id, activity, deadline;
     op_addr source;
@@ -13517,7 +13523,43 @@ static int overlay_data(fastp2p_client *c, int oi, const uint8_t *data, size_t l
     memcpy(payload + 8, data, len);
     o->activity = mono();
     c->tunnels[o->tunnel_index].last_payload = mono();
-    return tseal(c, &c->tunnels[o->tunnel_index], TUN_DATA, payload, len + 8);
+    if (tseal(c, &c->tunnels[o->tunnel_index], TUN_DATA, payload, len + 8))
+        return -1;
+    o->sent += len;
+    return 0;
+}
+/* The peer's application has not taken enough of what was already sent. */
+static int overlay_window_full(const overlay *o) {
+    return !o->udp && o->peer_window && o->sent - o->peer_consumed >= o->peer_window;
+}
+/* Credits travel as TUN_OPEN_ACK because relays only forward known types. */
+static void overlay_credit(fastp2p_client *c, overlay *o) {
+    uint64_t queued = op_buffer_size(&o->tx);
+    uint64_t consumed = o->received > queued ? o->received - queued : 0;
+    if (!o->peer_window || o->peer_eof || o->peer_closed || o->tunnel_index < 0 ||
+        consumed < o->credited + OVERLAY_CREDIT_STEP)
+        return;
+    json_object *j = json_object_new_object();
+    op_ju(j, "id", o->id);
+    op_ju(j, "consumed", consumed);
+    if (!tjson_sealed(c, &c->tunnels[o->tunnel_index], TUN_OPEN_ACK, j)) {
+        o->credited = consumed;
+        c->tunnel_dirty_tx = 1;
+    }
+    json_object_put(j);
+}
+static int overlay_flush(fastp2p_client *c, overlay *o) {
+    size_t queued = op_buffer_size(&o->tx);
+    if (flush(o->fd, &o->tx))
+        return -1;
+    if (op_buffer_size(&o->tx) < queued) {
+        /* A slow reader is still a live one. */
+        o->activity = mono();
+        if (o->peer_closed)
+            o->deadline = o->activity + 30 * NS;
+    }
+    overlay_credit(c, o);
+    return 0;
 }
 static void request_overlay(fastp2p_client *c, int oi) {
     overlay *o = &c->overlays[oi];
@@ -13527,6 +13569,8 @@ static void request_overlay(fastp2p_client *c, int oi) {
     op_js(j, "dstIP", a->socks ? o->socks.host : a->destination);
     op_ju(j, "dstPort", a->socks ? o->socks.port : a->dst_port);
     op_js(j, "protocol", o->udp ? "udp" : "tcp");
+    if (!o->udp)
+        op_ju(j, "window", OVERLAY_WINDOW);
     if (a->socks)
         op_ju(j, "socks5", 1);
     const char *text = json_object_to_json_string_ext(j, JSON_C_TO_STRING_PLAIN);
@@ -13570,6 +13614,8 @@ static void overlay_ack(fastp2p_client *c, int oi, unsigned status) {
             return;
         json_object *ack = json_object_new_object();
         op_ju(ack, "id", o->id);
+        if (o->peer_window)
+            op_ju(ack, "window", OVERLAY_WINDOW);
         tjson_sealed(c, &c->tunnels[o->tunnel_index], TUN_OPEN_ACK, ack);
         json_object_put(ack);
         return;
@@ -13591,6 +13637,8 @@ static void overlay_ack(fastp2p_client *c, int oi, unsigned status) {
     op_js(j, "boundIP", ip);
     op_ju(j, "boundPort", op_addr_port(&local));
     op_js(j, "remoteIP", remote);
+    if (o->peer_window)
+        op_ju(j, "window", OVERLAY_WINDOW);
     tjson_sealed(c, &c->tunnels[o->tunnel_index], TUN_OPEN_ACK, j);
     json_object_put(j);
 }
@@ -15397,6 +15445,7 @@ static void tunnel_message(fastp2p_client *c, int ti, uint16_t sub, const uint8_
             } else if (o->peer_eof || op_buffer_add(&o->tx, payload, length, OP_QUEUE_LIMIT)) {
                 close_overlay(c, i, 1);
             } else {
+                o->received += length;
                 c->overlay_dirty_tx = 1;
             }
             return;
@@ -15433,6 +15482,16 @@ static void tunnel_message(fastp2p_client *c, int ti, uint16_t sub, const uint8_
             if (c->overlays[i].used && c->overlays[i].id == id &&
                 c->overlays[i].tunnel_index == ti) {
                 overlay *o = &c->overlays[i];
+                if (op_get(j, "consumed")) {
+                    uint64_t consumed = op_integer(j, "consumed");
+                    if (consumed > o->peer_consumed && consumed <= o->sent) {
+                        o->peer_consumed = consumed;
+                        o->activity = mono();
+                    }
+                    break;
+                }
+                if (!o->udp && o->waiting)
+                    o->peer_window = op_integer(j, "window");
                 int socks = o->app_index >= 0 && c->apps[o->app_index].socks;
                 if (socks)
                     socks_acknowledged(c, i, j);
@@ -15470,6 +15529,7 @@ static void tunnel_message(fastp2p_client *c, int ti, uint16_t sub, const uint8_
                 o->app_index = -1;
                 o->tunnel_index = ti;
                 o->udp = !strcmp(proto, "udp");
+                o->peer_window = o->udp ? 0 : op_integer(j, "window");
                 o->socks_exit = op_integer(j, "socks5") == 1;
                 if (resolve_any(host, (uint16_t)port, &peer)) {
                     overlay_ack(c, oi, 4);
@@ -21365,7 +21425,7 @@ static void tick_overlays(fastp2p_client *c, uint64_t now) {
             continue;
         if (o->local_udp)
             continue;
-        if (!o->udp && flush(o->fd, &o->tx)) {
+        if (!o->udp && overlay_flush(c, o)) {
             close_overlay(c, i, 1);
             continue;
         }
@@ -21386,7 +21446,7 @@ static void tick_overlays(fastp2p_client *c, uint64_t now) {
         if (op_buffer_size(&t->tx) > OP_QUEUE_LIMIT / 2 ||
             (t->quic && opq_pending(t->quic) > OP_QUEUE_LIMIT / 2))
             continue;
-        for (int k = 0; k < 8; ++k) {
+        for (int k = 0; k < 8 && !overlay_window_full(o); ++k) {
             uint8_t data[4096];
             op_ssize n = op_recv(o->fd, data, sizeof(data),
                                  MSG_DONTWAIT | (o->udp ? OP_MSG_TRUNC : 0));
@@ -26737,9 +26797,11 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
             for (int i = 0; i < NO; ++i) {
                 overlay *o = &c->overlays[i];
                 if (o->used && !o->local_udp && !o->udp && o->connected && o->fd >= 0 &&
-                    op_buffer_size(&o->tx) && flush(o->fd, &o->tx))
+                    op_buffer_size(&o->tx) && overlay_flush(c, o))
                     close_overlay(c, i, 1);
             }
+            if (c->tunnel_dirty_tx)
+                flush_dirty_tunnels(c);
         }
         tick_relays(c, now);
     } else {
@@ -26917,9 +26979,12 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
             for (int i = 0; i < NO && count < POLL_EXTRA_CAP; ++i) {
                 const overlay *o = &c->overlays[i];
                 if (o->used && !o->local_udp && o->connected && o->fd >= 0) {
-                    short ev = (short)(CURL_WAIT_POLLIN |
+                    /* Do not wake for input that tick_overlays will not read. */
+                    int idle = o->read_eof || o->peer_closed || overlay_window_full(o);
+                    short ev = (short)((idle ? 0 : CURL_WAIT_POLLIN) |
                                        ((!o->udp && op_buffer_size(&o->tx)) ? CURL_WAIT_POLLOUT : 0));
-                    extra[count++] = (struct curl_waitfd){.fd = (curl_socket_t)o->fd, .events = ev};
+                    if (ev)
+                        extra[count++] = (struct curl_waitfd){.fd = (curl_socket_t)o->fd, .events = ev};
                 }
             }
         }
