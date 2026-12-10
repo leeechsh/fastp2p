@@ -18,4 +18,10 @@ int fp_firewall_open(unsigned port, int udp, const char *tun,
 int fp_firewall_try_fast(unsigned port, int udp, const char *tun,
                          char *detail, size_t detail_length);
 
+#if defined(__linux__) && !defined(__ANDROID__)
+int fp_fw4_present(void);
+int fp_fw4_peer_sync(unsigned port, int udp, const char *sources);
+void fp_fw4_peer_close(unsigned port);
+#endif
+
 #endif

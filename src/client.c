@@ -882,6 +882,10 @@ struct fastp2p_client {
     uintptr_t fw_thread;
     uint16_t fw_applied_port;
     uint8_t fw_applied_udp, fw_applied_set;
+#if defined(__linux__) && !defined(__ANDROID__)
+    uint64_t fw4_refresh_at;
+    int fw4_status;
+#endif
     char fw_applied_tun[32];
     int sdwan_capable_cache;
     int sdwan_more;
@@ -20975,6 +20979,24 @@ static void flush_dirty_tunnels(fastp2p_client *c) {
         }
     }
 }
+/* The signaling path and a direct connection may leave through different
+ * public addresses. Unlike punch probes, never infer a /24 on a listener.
+ * Callers must first match the tunnel ID, role and direct-listener state. */
+static int direct_peer_matches(const tunnel *t, const op_addr *expected, const op_addr *from) {
+    if (op_addr_equal(expected, from) || (t->lan && op_addr_private(from)))
+        return 1;
+    if (t->lan || t->relay_wait || !public_ipv4(expected) || !public_ipv4(from))
+        return 0;
+    if (t->transport == FASTP2P_TRANSPORT_QUIC) {
+        for (unsigned i = 0; i < t->peer_udp_blade_count; ++i)
+            if (op_addr_equal(&t->peer_udp_blades[i].addr, from))
+                return 1;
+    }
+    for (unsigned i = 0; i < t->peer_pool_addr_count; ++i)
+        if (op_addr_equal(&t->peer_pool_addrs[i], from))
+            return 1;
+    return 0;
+}
 static void tick_accept(fastp2p_client *c, uint64_t now) {
     for (int k = 0; k < 8; ++k) {
         op_socket fd = -1;
@@ -21042,6 +21064,8 @@ static void tick_accept(fastp2p_client *c, uint64_t now) {
                     ((waiting || cgn_waiting || t->state == T_DIRECT) && t->server &&
                      (cgn_waiting || (!op_addr_from_text(&expected, wanted, 0) &&
                                       (op_addr_equal(&expected, &p->peer) ||
+                                       (waiting && t->transport == FASTP2P_TRANSPORT_TCP &&
+                                        direct_peer_matches(t, &expected, &p->peer)) ||
                                        (t->lan && op_addr_private(&p->peer))))))) {
                     if (t->fd >= 0 && t->fd != p->fd)
                         op_close(t->fd);
@@ -21206,7 +21230,7 @@ static void dispatch_udp_listener(fastp2p_client *c, int family, const op_addr *
     if (t->state != T_UDP_DIRECT || !t->server || !t->peer_ready[family] || now >= t->deadline ||
         (t->initiator && t->udp_reverse6_retry && family != OP_FAM_V6) ||
         op_addr_from_text(&expected, t->peer_text[family], 0) ||
-        (!op_addr_equal(&expected, peer) && !(t->lan && op_addr_private(peer))))
+        !direct_peer_matches(t, &expected, peer))
         return;
     opq *q = opq_accept_listener(c->udp_listener[family], &peer->u.sa, peer->len);
     if (!q)
@@ -21230,6 +21254,9 @@ static void dispatch_udp_listener(fastp2p_client *c, int family, const op_addr *
     t->remote_port = op_addr_port(peer);
     op_addr_copy(&t->peer_addr, peer);
     t->state = T_QUIC;
+    if (!op_addr_equal(&expected, peer) && !t->lan)
+        emit(c, FASTP2P_EVENT_TUNNEL, t->id, 0,
+             "UDP direct listener accepted an advertised alternate IPv4 address");
 }
 static void tick_port_mapping(fastp2p_client *c) {
     if (c->auto_port_mapping && !c->port_mapping && !c->validate_only &&
@@ -25122,6 +25149,23 @@ static void client_firewall_join(fastp2p_client *c) {
 }
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+static void client_fw4_refresh(fastp2p_client *c, uint64_t now) {
+    const char *sources = getenv("FASTP2P_FW4_SOURCES");
+    int status = !sources || !*sources ? 1 :
+                 fp_fw4_peer_sync(c->fw_applied_port, c->fw_applied_udp, sources) ? -1 : 2;
+    c->fw4_refresh_at = status == 1 ? 0 : now + 30 * NS;
+    if (status != c->fw4_status) {
+        char note[192];
+        snprintf(note, sizeof(note), "firewall: fw4 peer port %u %s", c->fw_applied_port,
+                 status == 1 ? "left to administrator (FASTP2P_FW4_SOURCES unset)" :
+                 status == 2 ? "WAN IPv4 allowlist installed" :
+                               "WAN allowlist unavailable; check sources and input_wan, retrying");
+        emit(c, FASTP2P_EVENT_TUNNEL, 0, 0, note);
+        c->fw4_status = status;
+    }
+}
+#endif
 static void client_firewall_open(fastp2p_client *c, unsigned port, int udp, const char *tun) {
     if (!c || !port)
         return;
@@ -25130,10 +25174,24 @@ static void client_firewall_open(fastp2p_client *c, unsigned port, int udp, cons
         c->fw_applied_udp == (uint8_t)(udp != 0) &&
         !strcmp(c->fw_applied_tun, tun_str))
         return;
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (c->fw4_refresh_at && (port != c->fw_applied_port || (udp != 0) != c->fw_applied_udp)) {
+        fp_fw4_peer_close(c->fw_applied_port);
+        c->fw4_refresh_at = 0;
+        c->fw4_status = 0;
+    }
+#endif
     c->fw_applied_set = 1;
     c->fw_applied_port = (uint16_t)port;
     c->fw_applied_udp = (uint8_t)(udp != 0);
     snprintf(c->fw_applied_tun, sizeof(c->fw_applied_tun), "%s", tun_str);
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (fp_fw4_present()) {
+        if (!c->validate_only)
+            client_fw4_refresh(c, mono());
+        return;
+    }
+#endif
 #if defined(_WIN32)
     if (!c->validate_only) {
         char fast_detail[64];
@@ -26491,6 +26549,10 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
         return fastp2p_client_stop(c);
     }
     uint64_t now = mono();
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (c->fw4_refresh_at && now >= c->fw4_refresh_at)
+        client_fw4_refresh(c, now);
+#endif
     tick_nat(c, now);
     watch_network_path(c, now);
     if (c->tcp_nat_reprepare && c->ws && c->login_ok && now >= c->tcp_nat_reprepare_at) {
@@ -26898,6 +26960,13 @@ int fastp2p_client_stop(fastp2p_client *c) {
     c->stopping = 1;
     c->running = 0;
     client_firewall_join(c);
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (c->fw4_refresh_at)
+        fp_fw4_peer_close(c->fw_applied_port);
+    c->fw4_refresh_at = 0;
+    c->fw4_status = 0;
+    c->fw_applied_set = 0;
+#endif
     sdwan_close_lan_probes(c);
     if (c->sdwan)
         fp_sdwan_stop(c->sdwan);

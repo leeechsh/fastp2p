@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include "fastp2p.h"
 #include "sdwan.h"
+#include "firewall.h"
 #include "platform.h"
 #include <string.h>
 
@@ -1085,6 +1086,94 @@ static void cidr(char text[19], uint32_t address, unsigned bits) {
     snprintf(text, 19, "%u.%u.%u.%u/%u", (unsigned)(address >> 24),
              (unsigned)((address >> 16) & 255), (unsigned)((address >> 8) & 255),
              (unsigned)(address & 255), bits);
+}
+
+/* Keep the WAN exception separate from overlay ICMP. Only the operator's
+ * explicit IPv4 list may reach the listener. A crashed process stops renewing
+ * the set, so even an orphaned rule ceases to grant access after 90 seconds. */
+int fp_fw4_present(void) {
+    return !access("/sbin/fw4", X_OK);
+}
+
+static int fw4_sources(const char *input, char out[320]) {
+    size_t used = 0;
+    for (unsigned n = 0; n < 16 && input && *input; ++n) {
+        size_t len = strcspn(input, ",");
+        char ip[16];
+        uint32_t addr;
+        if (!len || len >= sizeof(ip) || strspn(input, "0123456789.") != len)
+            return -1;
+        memcpy(ip, input, len);
+        ip[len] = '\0';
+        if (parse_address(ip, &addr))
+            return -1;
+        /* Never interpolate the original environment string into nft. */
+        int written = snprintf(out + used, 320 - used, "%s%u.%u.%u.%u", n ? ", " : "",
+                               addr >> 24, (addr >> 16) & 255u, (addr >> 8) & 255u, addr & 255u);
+        if (written < 0 || (size_t)written >= 320 - used)
+            return -1;
+        used += (size_t)written;
+        if (!input[len])
+            return 0;
+        input += len + 1;
+    }
+    return -1;
+}
+
+static void fw4_peer_name(char name[48], unsigned port) {
+    snprintf(name, 48, "fastp2p_peer_%ld_%u", (long)getpid(), port);
+}
+
+int fp_fw4_peer_sync(unsigned port, int udp, const char *sources) {
+    const char *nft = nft_command();
+    char ips[320], name[48], tag[72], buf[8192], cmd[1024];
+    if (!nft || !port || port > 65535 || fw4_sources(sources, ips))
+        return -1;
+    char *list[] = {"nft", "-a", "-n", "list chain inet fw4 input_wan", NULL};
+    if (run_cmd_stdout(nft, list, buf, sizeof(buf)) || strlen(buf) == sizeof(buf) - 1)
+        return -1;
+    fw4_peer_name(name, port);
+    snprintf(tag, sizeof(tag), "comment \"%s\"", name);
+    unsigned long reject = 0, existing = 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        if (sscanf(line, " jump reject_from_wan # handle %lu", &reject) == 1)
+            break;
+        const char *h = strstr(line, "# handle ");
+        if (strstr(line, tag) && h)
+            existing = strtoul(h + 9, NULL, 10);
+    }
+    if (!reject)
+        return -1; /* Unknown zone layout. Never prepend ahead of admin policy. */
+    int n = snprintf(cmd, sizeof(cmd),
+                     "add set inet fw4 %s { type ipv4_addr; flags timeout; timeout 90s; }; "
+                     "flush set inet fw4 %s; add element inet fw4 %s { %s }",
+                     name, name, name, ips);
+    if (n < 0 || (size_t)n >= sizeof(cmd))
+        return -1;
+    if (!existing) {
+        int added = snprintf(cmd + n, sizeof(cmd) - (size_t)n,
+                             "; insert rule inet fw4 input_wan position %lu ip saddr @%s "
+                             "%s dport %u counter accept %s", reject, name,
+                             udp ? "meta l4proto { tcp, udp } th" : "tcp", port, tag);
+        if (added < 0 || (size_t)added >= sizeof(cmd) - (size_t)n)
+            return -1;
+    }
+    char *apply[] = {"nft", cmd, NULL};
+    return run_cmd_capture(nft, apply, NULL, 0);
+}
+
+void fp_fw4_peer_close(unsigned port) {
+    const char *nft = nft_command();
+    if (!nft || !port)
+        return;
+    char name[48], tag[72], cmd[96];
+    fw4_peer_name(name, port);
+    snprintf(tag, sizeof(tag), "comment \"%s\"", name);
+    linux_nft_clean_tagged(nft, "inet", "fw4", "input_wan", tag);
+    snprintf(cmd, sizeof(cmd), "delete set inet fw4 %s", name);
+    char *del[] = {"nft", cmd, NULL};
+    (void)run_cmd_capture(nft, del, NULL, 0);
 }
 
 /* An ACCEPT in iptables or a different nft base chain cannot override fw4's
