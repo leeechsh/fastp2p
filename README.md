@@ -1,4 +1,8 @@
-# FastP2P C 客户端
+# FastP2P C 客户端 · cslee
+
+这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `connect.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
+
+[下载客户端](https://github.com/leeechsh/fastp2p/releases/latest) · [查看构建](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
 
 本项目基于 [OpenP2P](https://github.com/openp2p-cn/openp2p)，在移植到 C 语言的过程中参考并学习了 [EasyTier](https://github.com/EasyTier/EasyTier) 等优秀开源项目的设计。
 
@@ -18,15 +22,38 @@
 
 ## 安装与运行
 
-1. 在网关控制台选择对应的操作系统并复制一键安装命令。
+### macOS 与 Linux
 
-2. 安装脚本会自动识别 CPU 架构，通过 HTTPS 从网关下载客户端，并校验文件长度、SHA-256 与版本号。
+在终端运行对应命令。脚本会提示输入 Token，输入时不回显。可先把末尾的 `bash` 换成 `bash -s -- --dry-run`，只下载、校验并读取版本，不申请管理员权限。
 
-3. 脚本按系统自动注册守护服务：`systemd`、`procd`（OpenWrt / ImmortalWrt 保活）或 `OpenRC`。
+```bash
+# macOS 13+（Apple Silicon、Intel）
+curl -fsSL 'https://connect.cslee.cc/macos/install' | bash
 
-4. 具有 `root` 权限的 Android 设备支持直接通过网关推送更新安装包。
+# Linux（x86_64、aarch64、armv7、riscv64、mips64el）
+curl -fsSL 'https://connect.cslee.cc/linux/install' | bash
+```
 
-**Linux 运行依赖**：`curl`、`wget`、`sudo`、`iproute2`、`tun`
+也支持传参。请把占位符换成 16 位数字。命令行参数可能被 shell 历史和进程列表记录。
+
+```bash
+curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位接入Token>'
+```
+
+两个入口提供同一份 Bash 脚本，按本机架构从本仓库的指定 Release 下载客户端，检查 SHA-256、版本和安装接口。需要 Bash、curl、tar、sha256sum 或 shasum，以及 root 或 sudo。Linux 还需要 iproute2、TUN 和相应权限。
+
+客户端会验证网关证书和 Token，随后安装系统服务。已有安装会切换到本分支的网关并重启服务，操作前先备份 `/etc/fastp2p/`，避免通过唯一的远程管理链路执行。客户端登录后仍需在网关中分配组网 IP。保留配置卸载可运行 `sudo /usr/local/fastp2p/fastp2p --uninstall --keep-config`。
+
+### Windows 与 Android
+
+- Windows x64 从 Release 下载 `fastp2p-windows-x86_64.exe`，对照 `SHA256SUMS.txt` 校验后，在管理员 PowerShell 中运行 `.\fastp2p-windows-x86_64.exe --install <16位接入Token>`，替换整个占位符。
+- Android 支持 arm64-v8a 和 x86_64。未配置发布签名时，从成功的 Actions 运行下载 `android-debug` 用于测试，调试包不放入正式 Release。
+
+### 构建和发布
+
+`build.yml` 支持手动选分支构建。发布需推送匹配客户端版本的标签 `fastp2p-client-vX.Y.Z-cslee.N`，其中 N 从 1 递增。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。分支构建不发布。
+
+所有平台通过后，发布任务生成 `install.sh` 和 `SHA256SUMS.txt` 并核对 GitHub 的文件摘要。域名入口使用经验证的固定版本，发布后单独更新。若需构建签名 APK，同时配置仓库 Secrets `FASTP2P_ANDROID_KEYSTORE_BASE64` 和 `FASTP2P_ANDROID_KEYSTORE_PASSWORD`。不要将接入 Token 或网关私钥放入 CI。
 
 **配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
 
