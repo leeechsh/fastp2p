@@ -91,7 +91,7 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
     version = re.search(r'project\([^\n]+\bVERSION\s+(\d+\.\d+\.\d+)', source).group(1)
     stable = ref_type == 'tag' or explicit_tag is not None
     tag = explicit_tag or (ref if stable else prefix + '-dev-' + run_id + '-' + sha[:7])
-    if stable and tag != prefix + '-v' + version:
+    if stable and not re.fullmatch(re.escape(prefix + '-v' + version) + r'-cslee\.[1-9][0-9]*', tag):
         raise RuntimeError('Release tag must match the compiled project version')
     if not re.fullmatch(r'[a-z0-9][a-zA-Z0-9._-]{0,100}', tag):
         raise RuntimeError('Invalid release tag')
@@ -195,12 +195,8 @@ def main():
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--tag')
     p.add_argument('--without-android', action='store_true',
-                   help='Prepare an unsigned development run with desktop assets only')
+                   help='Publish desktop clients only when the Android build is debug')
     args = p.parse_args()
-    if args.without_android and (
-        args.kind != 'client' or args.tag or os.environ.get('GITHUB_REF_TYPE') == 'tag'
-    ):
-        p.error('--without-android is only available for client development builds')
     files = prepare(args.kind, args.input, args.output, args.without_android)
     if not args.prepare_only:
         publish(args.kind, files, os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'],

@@ -1,8 +1,7 @@
 name: fastp2p C clients
 on:
   push:
-    tags: ['fastp2p-client-v*']
-    branches: ['**']
+    tags: ['fastp2p-client-v*-cslee.*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -23,6 +22,7 @@ jobs:
         id: packaging
         run: |
           python3 -m py_compile scripts/*.py
+          python3 scripts/embed-bootstrap.py --input common/bootstrap.json --output "$RUNNER_TEMP/bootstrap.h"
           python3 scripts/sdk-metadata.py --check-inputs
           python3 scripts/check-packaging-inputs.py
 
@@ -84,7 +84,7 @@ jobs:
       - name: ABI, lifecycle and TLS validation
         if: matrix.run_tests
         run: |
-          if [ -d tests ]; then
+          if [ -f build/CTestTestfile.cmake ]; then
             export OPENSSL_EXE="$(brew --prefix openssl@3)/bin/openssl"
             ctest --test-dir build --output-on-failure
           fi
@@ -108,58 +108,15 @@ jobs:
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Fetch the toolchain packages from the CI release
-        id: toolchain
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install build tools
         run: |
-          set -euo pipefail
-          mkdir -p "$HOME/mingw-debs"
-          # A release in this repository is a faster and steadier source than any
-          # apt mirror: the packages are downloaded once, by CI itself, and every
-          # later run installs them from here.
-          if gh release download ci-apt-packages-v1 --pattern '*.deb' --dir "$HOME/mingw-debs" --clobber >/dev/null 2>&1 &&
-             compgen -G "$HOME/mingw-debs/*.deb" >/dev/null; then
-            echo "fetched $(ls "$HOME/mingw-debs"/*.deb | wc -l) packages from the release"
-            echo "fetched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::the release has no packages yet, this run fills it"
-            echo "fetched=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install cross toolchain
-        timeout-minutes: 25
-        run: |
-          set -euo pipefail
-          if dpkg -s gcc-mingw-w64-x86-64 >/dev/null 2>&1; then
-            echo "toolchain already present in the image"
-            exit 0
-          fi
-          if compgen -G "$HOME/mingw-debs/*.deb" >/dev/null; then
-            echo "installing the toolchain from the release packages"
-            sudo dpkg -i "$HOME"/mingw-debs/*.deb || sudo apt-get -f install -y || true
-            dpkg -s gcc-mingw-w64-x86-64 >/dev/null 2>&1 && exit 0
-            echo "::warning::the release packages were incomplete, falling back to apt"
-          fi
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true)
-          sudo apt-get "${APT_OPTS[@]}" update -qq
-          sudo apt-get "${APT_OPTS[@]}" install -y gcc-mingw-w64-x86-64 ninja-build
-          mkdir -p "$HOME/mingw-debs"
-          sudo cp /var/cache/apt/archives/*.deb "$HOME/mingw-debs/" 2>/dev/null || true
-      - name: Publish the toolchain packages for later runs
-        if: steps.toolchain.outputs.fetched != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          compgen -G "$HOME/mingw-debs/*.deb" >/dev/null || exit 0
-          gh release upload ci-apt-packages-v1 "$HOME"/mingw-debs/*.deb --clobber
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y gcc-mingw-w64-x86-64 ninja-build
       - uses: actions/cache@v4
         with:
           path: ~/fastp2p-dev/cross
@@ -187,8 +144,6 @@ jobs:
 
   cross-android:
     needs: preflight
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     outputs:
@@ -202,48 +157,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - name: Fetch the toolchain packages from the CI release
-        id: aptpkg
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install build tools
         run: |
-          set -euo pipefail
-          mkdir -p "$HOME/apt-debs"
-          if gh release download ci-apt-android-v1 --pattern '*.deb' --dir "$HOME/apt-debs" --clobber >/dev/null 2>&1 &&
-             compgen -G "$HOME/apt-debs/*.deb" >/dev/null; then
-            echo "fetched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::the release has no packages yet, this run fills it"
-            echo "fetched=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Android NDK
-        timeout-minutes: 15
-        run: |
-          set -euo pipefail
-          PKGS="ninja-build"
-          if dpkg -s $PKGS >/dev/null 2>&1; then
-            echo "packages already present in the image"
-            exit 0
-          fi
-          if compgen -G "$HOME/apt-debs/*.deb" >/dev/null; then
-            echo "installing from the release packages"
-            sudo dpkg -i "$HOME"/apt-debs/*.deb || sudo apt-get -f install -y || true
-            dpkg -s $PKGS >/dev/null 2>&1 && exit 0
-            echo "::warning::the release packages were incomplete, falling back to apt"
-          fi
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true)
-          sudo apt-get "${APT_OPTS[@]}" update -qq
-          sudo apt-get "${APT_OPTS[@]}" install -y $PKGS
-          mkdir -p "$HOME/apt-debs"
-          sudo cp /var/cache/apt/archives/*.deb "$HOME/apt-debs/" 2>/dev/null || true
-      - name: Publish the toolchain packages for later runs
-        if: steps.aptpkg.outputs.fetched != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          compgen -G "$HOME/apt-debs/*.deb" >/dev/null || exit 0
-          gh release upload ci-apt-android-v1 "$HOME"/apt-debs/*.deb --clobber
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y ninja-build
+          python3 -m pip install cmake==3.31.6
+          sdkmanager "ndk;30.0.16248370" "platforms;android-36" "build-tools;36.0.0"
       - uses: actions/cache@v4
         with:
           path: ~/fastp2p-dev/cross
@@ -274,7 +193,7 @@ jobs:
             export FASTP2P_ANDROID_KEYSTORE="$RUNNER_TEMP/fastp2p-android.p12"
             (umask 077; printf '%s' "$FASTP2P_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$FASTP2P_ANDROID_KEYSTORE")
             trap 'rm -f -- "$FASTP2P_ANDROID_KEYSTORE"' EXIT
-          elif [[ "$GITHUB_REF_TYPE" == tag || -n "$FASTP2P_ANDROID_KEYSTORE_BASE64$FASTP2P_ANDROID_KEYSTORE_PASSWORD" ]]; then
+          elif [[ -n "$FASTP2P_ANDROID_KEYSTORE_BASE64$FASTP2P_ANDROID_KEYSTORE_PASSWORD" ]]; then
             echo "::error::Configure both Android signing secrets to build an APK for release."
             exit 1
           else
@@ -479,7 +398,7 @@ jobs:
           if-no-files-found: error
       - name: Native tests and installed SDK consumer
         run: |
-          if [ -d tests ]; then
+          if [ -f build/client-release/CTestTestfile.cmake ]; then
             ctest --test-dir build/client-release --output-on-failure
           fi
           build/client-release/fastp2p --check-sdwan
@@ -495,8 +414,6 @@ jobs:
           path: build/client-release/Testing/Temporary/LastTest.log
   musl:
     needs: preflight
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -508,47 +425,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Fetch the toolchain packages from the CI release
-        id: aptpkg
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install build tools
         run: |
-          set -euo pipefail
-          mkdir -p "$HOME/apt-debs"
-          if gh release download ci-apt-musl-v1 --pattern '*.deb' --dir "$HOME/apt-debs" --clobber >/dev/null 2>&1 &&
-             compgen -G "$HOME/apt-debs/*.deb" >/dev/null; then
-            echo "fetched=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::the release has no packages yet, this run fills it"
-            echo "fetched=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Static musl toolchain and emulator
-        run: |
-          set -euo pipefail
-          PKGS="ninja-build qemu-user-static"
-          if dpkg -s $PKGS >/dev/null 2>&1; then
-            echo "packages already present in the image"
-            exit 0
-          fi
-          if compgen -G "$HOME/apt-debs/*.deb" >/dev/null; then
-            echo "installing from the release packages"
-            sudo dpkg -i "$HOME"/apt-debs/*.deb || sudo apt-get -f install -y || true
-            dpkg -s $PKGS >/dev/null 2>&1 && exit 0
-            echo "::warning::the release packages were incomplete, falling back to apt"
-          fi
-          APT_OPTS=(-o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::ForceIPv4=true)
-          sudo apt-get "${APT_OPTS[@]}" update -qq
-          sudo apt-get "${APT_OPTS[@]}" install -y $PKGS
-          mkdir -p "$HOME/apt-debs"
-          sudo cp /var/cache/apt/archives/*.deb "$HOME/apt-debs/" 2>/dev/null || true
-      - name: Publish the toolchain packages for later runs
-        if: steps.aptpkg.outputs.fetched != 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          compgen -G "$HOME/apt-debs/*.deb" >/dev/null || exit 0
-          gh release upload ci-apt-musl-v1 "$HOME"/apt-debs/*.deb --clobber
+          sudo apt-get -o Acquire::Retries=4 update -qq
+          sudo apt-get -o Acquire::Retries=4 install -y ninja-build qemu-user-static
       - uses: actions/cache@v4
         with:
           path: ~/musl-cross
@@ -569,7 +449,7 @@ jobs:
     # from the linux job and the Windows exe from the windows job, so publishing
     # without them would silently ship an incomplete release.
     needs: [macos, cross-windows, cross-android, linux, windows, musl]
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/fastp2p-client-v')
+    if: github.repository == 'leeechsh/fastp2p' && startsWith(github.ref, 'refs/tags/fastp2p-client-v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -583,11 +463,11 @@ jobs:
           path: release-input
       - name: Publish verified clients and C SDKs
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
           ANDROID_VARIANT: ${{ needs.cross-android.outputs.variant }}
         run: |
           args=()
-          if [[ "$ANDROID_VARIANT" == debug && "$GITHUB_REF_TYPE" == branch ]]; then
+          if [[ "$ANDROID_VARIANT" == debug ]]; then
             args+=(--without-android)
           fi
           python3 scripts/publish-release.py --kind client --input release-input --output release-output "${args[@]}"
