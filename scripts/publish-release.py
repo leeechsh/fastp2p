@@ -24,6 +24,7 @@ def digest(path):
 CLIENT_MUSL_ARCHES = ('x86_64', 'aarch64', 'armv7', 'riscv64', 'mips64el')
 CLIENT_SOURCE_PATHS = (
     'common', 'src', 'include', 'cmake', 'platform', 'deps.lock.json', 'CMakeLists.txt',
+    'scripts/install.sh.in', 'scripts/render_installer.py',
     'android/app/src/main', 'android/app/src/androidTest', 'android/jni', 'android/app/build.gradle',
     'android/build.gradle', 'android/settings.gradle', 'android/gradle.properties', 'android/gradle',
 )
@@ -110,6 +111,8 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
         notes += 'Android 调试 APK 可从对应的 Actions 运行下载。'
 
     body = notes + '\n\n构建提交：`' + sha + '`\n\n[GitHub 构建与测试](https://github.com/' + repository + '/actions/runs/' + run_id + ')\n\n下载后使用 `SHA256SUMS.txt` 校验。专用客户端包含网关地址和公开 CA；账号、接入 Token 和私钥不在发行包中。'
+    if stable:
+        body += '\n\nmacOS / Linux 安装（交互输入 Token）\n\n```bash\ncurl -fsSL https://github.com/' + repository + '/releases/download/' + tag + '/install.sh | bash\n```'
     metadata = {'tag_name': tag, 'target_commitish': sha,
                 'name': 'fastp2p Client ' + version + ('' if stable else ' · development ' + run_id),
                 'body': body, 'draft': True, 'prerelease': not stable}
@@ -198,6 +201,16 @@ def main():
                    help='Publish desktop clients only when the Android build is debug')
     args = p.parse_args()
     files = prepare(args.kind, args.input, args.output, args.without_android)
+    tag = args.tag or (os.environ.get('GITHUB_REF_NAME') if os.environ.get('GITHUB_REF_TYPE') == 'tag' else None)
+    if tag:
+        from render_installer import render
+        manifest = files[-1]
+        installer = args.output / 'install.sh'
+        installer.write_text(render(tag, manifest.read_text()), encoding='utf-8')
+        subprocess.run(['bash', '-n', str(installer)], check=True)
+        with manifest.open('a', encoding='utf-8') as stream:
+            stream.write(digest(installer) + '  install.sh\n')
+        files.insert(-1, installer)
     if not args.prepare_only:
         publish(args.kind, files, os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'],
                 os.environ['GITHUB_REF_NAME'], os.environ['GITHUB_REF_TYPE'], os.environ['GITHUB_RUN_ID'],

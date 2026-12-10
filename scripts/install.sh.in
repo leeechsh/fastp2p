@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# For macOS (including Bash 3.2) and Linux. Invoke only after the whole function arrives.
+set +x
+set -euo pipefail
+umask 077
+
+fail() { printf 'FastP2P: %s\n' "$*" >&2; exit 1; }
+
+main() {
+  local token='' dry_run=0 os arch target member expected actual version binary sudo_cmd=''
+  local tag='@TAG@' client_version='@VERSION@'
+  local base="https://github.com/leeechsh/fastp2p/releases/download/$tag"
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --token) [ "$#" -ge 2 ] && [ -n "$2" ] || fail 'Missing --token value'
+               token=$2; shift 2 ;;
+      --dry-run) dry_run=1; shift ;;
+      --help|-h) echo 'Usage: bash -s -- [--token <16 digits>] [--dry-run]'; return ;;
+      *) fail 'Unknown argument. Use --help.' ;;
+    esac
+  done
+  if [ "$dry_run" = 0 ] && [ -z "$token" ]; then
+    printf 'FastP2P Token: ' >/dev/tty || fail 'Run in a terminal or supply --token'
+    IFS= read -r -s token </dev/tty || fail 'Cannot read token'
+    printf '\n' >/dev/tty
+  fi
+  if [ -n "$token" ] || [ "$dry_run" = 0 ]; then
+    [[ "$token" =~ ^[1-9][0-9]{15}$ ]] || fail 'Expected a 16-digit installation token'
+  fi
+  os=$(uname -s)
+  arch=$(uname -m)
+  case "$os" in
+    Darwin)
+      if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
+      case "$arch" in arm64|x86_64) ;; *) fail "Unsupported macOS CPU $arch" ;; esac
+      target="macos-$arch"
+      member="$target/bin/fastp2p" ;;
+    Linux)
+      case "$arch" in
+        arm64) arch=aarch64 ;;
+        armv7l|armv8l) arch=armv7 ;;
+        x86_64|aarch64|armv7|riscv64|mips64el) ;;
+        *) fail "Unsupported Linux CPU $arch" ;;
+      esac
+      target="linux-static-$arch"
+      member="fastp2p-$target/bin/fastp2p" ;;
+    *) fail "Unsupported OS $os" ;;
+  esac
+  case "$target" in
+@CHECKSUMS@
+    *) fail 'No verified package for this target' ;;
+  esac
+
+  work=$(mktemp -d /tmp/fastp2p-install.XXXXXXXX) || fail 'Cannot create temporary directory'
+  trap 'rm -rf -- "$work"' EXIT
+  trap 'exit 1' HUP INT TERM
+  printf 'FastP2P %s · %s · connect.cslee.cc:27183\n' "$tag" "$target"
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
+    --max-time 300 -o "$work/archive" "$base/fastp2p-$target.tar.gz"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum <"$work/archive")
+  else
+    actual=$(shasum -a 256 <"$work/archive")
+  fi
+  [ "${actual%% *}" = "$expected" ] || fail 'SHA-256 mismatch. Refusing to install.'
+  binary="$work/fastp2p"
+  tar -xzOf "$work/archive" "$member" >"$binary"
+  chmod 700 "$binary"
+  version=$("$binary" --version)
+  [[ "$version" = "fastp2p $client_version ABI "* ]] || fail 'Unexpected client version'
+  [ "$("$binary" --installer-abi)" = 2 ] || fail 'Unsupported installer ABI'
+  printf '%s · SHA-256 OK\n' "$version"
+  if [ "$dry_run" = 1 ]; then echo 'Dry run completed. No service changed.'; return; fi
+
+  if [ "$EUID" -ne 0 ]; then
+    command -v sudo >/dev/null || fail 'Run as root or install sudo'
+    sudo -v
+    sudo_cmd=sudo
+  fi
+  $sudo_cmd "$binary" --check-sdwan
+  # Pass the key as data on stdin, never as a sudo argument or a file on disk.
+  printf '%s\n' "$token" | $sudo_cmd /bin/sh -c '
+    IFS= read -r FASTP2P_INSTALL_TOKEN || exit 1
+    export FASTP2P_INSTALL_TOKEN
+    exec "$1" install --service
+  ' fastp2p-install "$binary"
+}
+
+main "$@"
