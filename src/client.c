@@ -1165,14 +1165,13 @@ static const char *primary_lan_ipv4(const fastp2p_client *c, char buf[OP_ADDR_TE
     return c->local_ip[OP_FAM_V4];
 }
 
-static int lan_select_local_ipv4(const fastp2p_client *c, const char *peer_lan_text,
-                                 char best_local[OP_ADDR_TEXT], int *same_subnet_out) {
+static int lan_select_from_ipv4s(const fastp2p_client *c, const op_ipv4_if *ifs, unsigned n,
+                                 const char *peer_lan_text, char best_local[OP_ADDR_TEXT],
+                                 int *same_subnet_out) {
     if (same_subnet_out)
         *same_subnet_out = 0;
     if (best_local)
         best_local[0] = 0;
-    op_ipv4_if ifs[OP_LOCAL_IPV4_MAX];
-    unsigned n = lan_collect_local_ipv4s(c, ifs, OP_LOCAL_IPV4_MAX);
     if (best_local) {
         if (n > 0)
             ipv4_to_text(ifs[0].addr, best_local);
@@ -1183,8 +1182,16 @@ static int lan_select_local_ipv4(const fastp2p_client *c, const char *peer_lan_t
     if (peer_lan_text && *peer_lan_text && address_of_family(peer_lan_text, OP_FAM_V4) &&
         !op_addr_from_text(&peer, peer_lan_text, 0) && op_addr_private(&peer)) {
         uint32_t peer_ip = ntohl(peer.u.in.sin_addr.s_addr);
+        if (ipv4_is_sdwan_overlay(c, peer_ip))
+            return 0;
+        for (unsigned i = 0; i < n; ++i)
+            if (ifs[i].addr == peer_ip)
+                return 0;
         for (unsigned i = 0; i < n; ++i) {
             if ((ifs[i].addr & ifs[i].mask) == (peer_ip & ifs[i].mask)) {
+                uint32_t hosts = ~ifs[i].mask;
+                if (hosts > 1 && (!(peer_ip & hosts) || (peer_ip & hosts) == hosts))
+                    return 0;
                 if (best_local)
                     ipv4_to_text(ifs[i].addr, best_local);
                 if (same_subnet_out)
@@ -1196,7 +1203,14 @@ static int lan_select_local_ipv4(const fastp2p_client *c, const char *peer_lan_t
     return n > 0 ? 1 : 0;
 }
 
-static int lan_resolve_peer_ipv4(const fastp2p_client *c, json_object *j,
+static int lan_select_local_ipv4(const fastp2p_client *c, const char *peer_lan_text,
+                                 char best_local[OP_ADDR_TEXT], int *same_subnet_out) {
+    op_ipv4_if ifs[OP_LOCAL_IPV4_MAX];
+    unsigned n = lan_collect_local_ipv4s(c, ifs, OP_LOCAL_IPV4_MAX);
+    return lan_select_from_ipv4s(c, ifs, n, peer_lan_text, best_local, same_subnet_out);
+}
+
+static int lan_resolve_peer_ipv4(const fastp2p_client *c, const char *primary, json_object *list,
                                  char peer_out[OP_ADDR_TEXT], char local_out[OP_ADDR_TEXT],
                                  int *same_subnet_out) {
     if (peer_out)
@@ -1207,14 +1221,12 @@ static int lan_resolve_peer_ipv4(const fastp2p_client *c, json_object *j,
         *same_subnet_out = 0;
     const char *candidates[1 + OP_LOCAL_IPV4_MAX];
     unsigned cand_count = 0;
-    const char *primary = op_string(j, "fromIPLan");
     if (primary && *primary && address_of_family(primary, OP_FAM_V4)) {
         op_addr check;
         if (!op_addr_from_text(&check, primary, 0) && op_addr_private(&check) &&
             !ipv4_is_sdwan_overlay(c, ntohl(check.u.in.sin_addr.s_addr)))
             candidates[cand_count++] = primary;
     }
-    json_object *list = op_get(j, "fromIPLanList");
     if (list && json_object_is_type(list, json_type_array)) {
         size_t len = json_object_array_length(list);
         for (size_t i = 0; i < len && cand_count < 1 + OP_LOCAL_IPV4_MAX; ++i) {
@@ -1237,10 +1249,18 @@ static int lan_resolve_peer_ipv4(const fastp2p_client *c, json_object *j,
                 candidates[cand_count++] = s;
         }
     }
+    if (!cand_count)
+        return 0;
+    op_ipv4_if ifs[OP_LOCAL_IPV4_MAX];
+    unsigned n = lan_collect_local_ipv4s(c, ifs, OP_LOCAL_IPV4_MAX);
+    const char *fallback = NULL;
     for (unsigned i = 0; i < cand_count; ++i) {
         int same_sub = 0;
         char chosen_local[OP_ADDR_TEXT] = "";
-        lan_select_local_ipv4(c, candidates[i], chosen_local, &same_sub);
+        if (!lan_select_from_ipv4s(c, ifs, n, candidates[i], chosen_local, &same_sub))
+            continue;
+        if (!fallback)
+            fallback = candidates[i];
         if (same_sub) {
             if (peer_out)
                 address_copy(peer_out, candidates[i]);
@@ -1251,16 +1271,23 @@ static int lan_resolve_peer_ipv4(const fastp2p_client *c, json_object *j,
             return 1;
         }
     }
-    if (cand_count > 0) {
+    if (fallback) {
         if (peer_out)
-            address_copy(peer_out, candidates[0]);
-        lan_select_local_ipv4(c, candidates[0], local_out, same_subnet_out);
+            address_copy(peer_out, fallback);
+        if (local_out)
+            ipv4_to_text(ifs[0].addr, local_out);
         return 1;
     }
     return 0;
 }
 
 static int lan_punch_possible(const fastp2p_client *c, const app *a) {
+    /* Peers on one LAN can leave through different NAT addresses. A subnet
+     * match permits a bounded LAN attempt, not a bypass of peer authentication. */
+    int same_sub = 0;
+    int have_lan = a->peer_lan[0] && lan_select_local_ipv4(c, a->peer_lan, NULL, &same_sub);
+    if (have_lan && same_sub)
+        return LAN_SAME_SUBNET;
     op_addr local_observed;
     uint32_t local_ip = 0, local_pub_v4 = 0;
     if (!op_addr_from_text(&local_observed, c->ip[OP_FAM_V4], 0)) {
@@ -1283,24 +1310,6 @@ static int lan_punch_possible(const fastp2p_client *c, const app *a) {
     }
     if (local_ip && a->peer_observed_ipv4 && local_ip != a->peer_observed_ipv4)
         return LAN_NONE;
-    if (address_of_family(a->peer_lan, OP_FAM_V4)) {
-        op_addr peer4;
-        if (!op_addr_from_text(&peer4, a->peer_lan, 0) && op_addr_private(&peer4)) {
-            uint32_t peer_v4 = ntohl(peer4.u.in.sin_addr.s_addr);
-            op_ipv4_if ifs[OP_LOCAL_IPV4_MAX];
-            unsigned n_if = lan_collect_local_ipv4s(c, ifs, OP_LOCAL_IPV4_MAX);
-            int identical_non_loopback = 0;
-            for (unsigned k = 0; k < n_if; ++k)
-                if (ifs[k].addr == peer_v4 && (peer_v4 >> 24) != 127u)
-                    identical_non_loopback = 1;
-            if (!identical_non_loopback) {
-                int same_sub = 0;
-                lan_select_local_ipv4(c, a->peer_lan, NULL, &same_sub);
-                if (same_sub)
-                    return LAN_SAME_SUBNET;
-            }
-        }
-    }
     if (address_of_family(a->peer_lan6, OP_FAM_V6) &&
         address_of_family(c->local_ip[OP_FAM_V6], OP_FAM_V6)) {
         op_addr peer6, local6;
@@ -1309,11 +1318,10 @@ static int lan_punch_possible(const fastp2p_client *c, const app *a) {
             op_addr_private(&peer6) && op_addr_private(&local6))
             return LAN_SAME_SUBNET;
     }
-    if (local_pub_v4 && a->peer_observed_ipv4 == local_pub_v4 &&
+    if (have_lan && local_pub_v4 && a->peer_observed_ipv4 == local_pub_v4 &&
         address_of_family(a->peer_lan, OP_FAM_V4)) {
         op_addr peer4;
-        if (!op_addr_from_text(&peer4, a->peer_lan, 0) && op_addr_private(&peer4) &&
-            lan_collect_local_ipv4s(c, NULL, 0) > 0)
+        if (!op_addr_from_text(&peer4, a->peer_lan, 0) && op_addr_private(&peer4))
             return LAN_CROSS_SUBNET;
     }
     return LAN_NONE;
@@ -14367,7 +14375,8 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
                     char chosen_peer[OP_ADDR_TEXT] = "", chosen_local[OP_ADDR_TEXT] = "";
                     int same_sub = 0;
                     if (lan_port > 0 && lan_port <= 65535 &&
-                        lan_resolve_peer_ipv4(c, j, chosen_peer, chosen_local, &same_sub)) {
+                        lan_resolve_peer_ipv4(c, op_string(j, "fromIPLan"), op_get(j, "fromIPLanList"),
+                                              chosen_peer, chosen_local, &same_sub)) {
                         char prev_lan_local[OP_ADDR_TEXT];
                         address_copy(prev_lan_local, t->lan_local_ip);
                         t->lan = 1;
@@ -14466,7 +14475,8 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
                     char chosen_peer[OP_ADDR_TEXT] = "", chosen_local[OP_ADDR_TEXT] = "";
                     int same_sub = 0;
                     if (lan_port > 0 && lan_port <= 65535 &&
-                        lan_resolve_peer_ipv4(c, j, chosen_peer, chosen_local, &same_sub)) {
+                        lan_resolve_peer_ipv4(c, op_string(j, "fromIPLan"), op_get(j, "fromIPLanList"),
+                                              chosen_peer, chosen_local, &same_sub)) {
                         char prev_lan_local[OP_ADDR_TEXT];
                         address_copy(prev_lan_local, t->lan_local_ip);
                         t->lan = 1;
@@ -14742,6 +14752,8 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
                                     (op_get(j, "hasIPv4") != NULL && op_integer(j, "hasIPv4") == 0) ||
                                     fams_bm == FAM_V6);
             app_learn_pre_relay(c, peer, j, -1);
+            char peer_lan[OP_ADDR_TEXT];
+            lan_resolve_peer_ipv4(c, lan, op_get(j, "lanIPList"), peer_lan, NULL, NULL);
             for (int i = 0; i < NA; ++i)
                 if (c->apps[i].used && !strcmp(c->apps[i].peer, peer)) {
                     c->apps[i].peer_observed_ipv4 = has_pub_v4 ? observed_ipv4(&pub_v4_ip)
@@ -14755,7 +14767,7 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
                         c->apps[i].peer_v4_cap = 1;
                     else if (peer_known_no_v4)
                         c->apps[i].peer_v4_cap = -1;
-                    address_text_out(c->apps[i].peer_lan, lan, OP_FAM_V4);
+                    address_copy(c->apps[i].peer_lan, peer_lan);
                     address_text_out(c->apps[i].peer_lan6, lan6, OP_FAM_V6);
                     int was_waiting = (c->apps[i].peer_lookup_state == 1);
                     c->apps[i].peer_lookup_state = 2;
