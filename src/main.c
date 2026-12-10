@@ -4,6 +4,7 @@
 #include "config_sync.h"
 #include "notices.h"
 #include "update.h"
+#include "github_update.h"
 #include "platform.h"
 #include "sdwan.h"
 #include <errno.h>
@@ -116,6 +117,10 @@ static void usage(void) {
 static int client_main(int argc, char **argv) {
     optind = 1;
     was_online = 0;
+    if (argc == 2 && !strcmp(argv[1], "--release-tag")) {
+        puts(*fp_release_tag() ? fp_release_tag() : "development");
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-v"))) {
         printf("fastp2p %s ABI %u\n", fastp2p_version(), fastp2p_abi_version());
         return 0;

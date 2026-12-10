@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,7 +20,10 @@ import zipfile
 
 def digest(path):
     with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+        sha = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(1 << 20), b''):
+            sha.update(chunk)
+        return sha.hexdigest()
 
 CLIENT_MUSL_ARCHES = ('x86_64', 'aarch64', 'armv7', 'riscv64', 'mips64el')
 CLIENT_SOURCE_PATHS = (
@@ -37,6 +41,20 @@ KINDS = {
         *(f'fastp2p-linux-static-{arch}.tar.gz' for arch in CLIENT_MUSL_ARCHES)])
 }
 
+def update_binary(archive, output):
+    # Never unpack archive paths on the runner or on a privileged client.
+    name = archive.name.removesuffix('.tar.gz')
+    root = name.removeprefix('fastp2p-') if name.startswith('fastp2p-macos-') else name
+    with tarfile.open(archive, 'r:gz') as package:
+        matches = [m for m in package if m.name == root + '/bin/fastp2p']
+        if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= 128 << 20:
+            raise RuntimeError('Missing or invalid update binary in ' + archive.name)
+        binary = output / name
+        with package.extractfile(matches[0]) as src, binary.open('wb') as dst:
+            shutil.copyfileobj(src, dst)
+    return binary
+
+
 def prepare(kind, incoming, output, without_android=False):
     output.mkdir(parents=True, exist_ok=True)
     result = []
@@ -49,9 +67,12 @@ def prepare(kind, incoming, output, without_android=False):
         target = output/name
         shutil.copyfile(matches[0], target)
         result.append(target)
+        if name.startswith(('fastp2p-macos-', 'fastp2p-linux-static-')):
+            result.append(update_binary(target, output))
     checksum = output/'SHA256SUMS.txt'
-    checksum.write_text(''.join(digest(p) + '  ' + p.name + '\n'
-                               for p in sorted(result)), encoding='utf-8', newline='\n')
+    with checksum.open('w', encoding='utf-8', newline='\n') as stream:
+        for path in sorted(result):
+            stream.write(digest(path) + '  ' + path.name + '\n')
     return result + [checksum]
 
 class GitHub:
@@ -105,6 +126,7 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
             raise RuntimeError('Tag runtime source differs from the tested build')
     arches = '、'.join(CLIENT_MUSL_ARCHES)
     notes = f'提供 Linux {arches} 静态包、Linux C SDK、Windows EXE 和 macOS 双架构包。'
+    notes += '无扩展名的 macOS 和 Linux 文件供客户端自更新使用，手动安装请使用安装脚本或压缩包。'
     if any(file.name == 'fastp2p-android.apk' for file in files):
         notes += '本次发布包含正式签名的 Android APK。'
     else:
@@ -204,6 +226,9 @@ def main():
     tag = args.tag or (os.environ.get('GITHUB_REF_NAME') if os.environ.get('GITHUB_REF_TYPE') == 'tag' else None)
     if tag:
         from render_installer import render
+        for asset in files:
+            if asset.suffix in ('', '.exe') and (tag.encode('ascii') + bytes([0])) not in asset.read_bytes():
+                raise RuntimeError('Release tag missing in ' + asset.name)
         manifest = files[-1]
         installer = args.output / 'install.sh'
         installer.write_text(render(tag, manifest.read_text()), encoding='utf-8')

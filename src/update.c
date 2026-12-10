@@ -1,6 +1,5 @@
 #include "update.h"
 #include <errno.h>
-#include <openssl/evp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +10,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winsvc.h>
+#include <io.h>
+#include <fcntl.h>
 #else
 #include <dirent.h>
 #include <fcntl.h>
@@ -28,22 +29,28 @@
 #endif
 
 #define FP_UPDATE_SERVICE "fastp2p"
-#define FP_UPDATE_DOWNLOAD_LIMIT (128ull * 1024ull * 1024ull)
 #ifndef _WIN32
 #define FP_UPDATE_TEMP_PREFIX "/tmp/.fastp2p-download-"
 #define FP_UPDATE_TEMP_FILE "/package"
 #endif
 
-static FILE *update_fopen_wb(const char *path) {
+FILE *fp_update_create(const char *path) {
 #ifdef _WIN32
     wchar_t wpath[4096];
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, 4096)) {
         errno = EINVAL;
         return NULL;
     }
-    return _wfopen(wpath, L"wb");
+    int fd = _wopen(wpath, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                    _S_IREAD | _S_IWRITE);
+    if (fd < 0)
+        return NULL;
+    FILE *file = _fdopen(fd, "wb");
+    if (!file)
+        _close(fd);
+    return file;
 #else
-    return fopen(path, "wb");
+    return fopen(path, "wbx");
 #endif
 }
 static int update_remove_file(const char *path) {
@@ -57,19 +64,6 @@ static int update_remove_file(const char *path) {
 #else
     return remove(path);
 #endif
-}
-static int ascii_hex_eq(const char *a, const char *b) {
-    for (size_t i = 0; i < 64; ++i) {
-        unsigned char ca = (unsigned char)a[i];
-        unsigned char cb = (unsigned char)b[i];
-        if (!ca || !cb)
-            return 0;
-        if (ca >= 'A' && ca <= 'F') ca = (unsigned char)(ca + ('a' - 'A'));
-        if (cb >= 'A' && cb <= 'F') cb = (unsigned char)(cb + ('a' - 'A'));
-        if (ca != cb)
-            return 0;
-    }
-    return a[64] == 0 && b[64] == 0;
 }
 static char update_stage_dir[1024];
 void fp_update_set_dir(const char *dir) {
@@ -104,38 +98,12 @@ static void set_error(char *error, size_t length, const char *text) {
     if (error && length)
         snprintf(error, length, "%s", text);
 }
+#ifndef _WIN32
 static void update_error(char *error, size_t length, const char *action, int code) {
     if (error && length)
         snprintf(error, length, "%s: %s", action, strerror(code));
 }
-static void update_hex(const unsigned char *digest, unsigned length, char *out) {
-    static const char digits[] = "0123456789abcdef";
-    for (unsigned i = 0; i < length; ++i) {
-        out[i * 2] = digits[digest[i] >> 4];
-        out[i * 2 + 1] = digits[digest[i] & 15];
-    }
-    out[length * 2] = 0;
-}
-
-struct sink {
-    FILE *file;
-    EVP_MD_CTX *digest;
-    uint64_t written;
-};
-static size_t sink_write(char *data, size_t size, size_t count, void *user) {
-    struct sink *sink = (struct sink *)user;
-    size_t length = size * count;
-    if (!length)
-        return 0;
-    if (sink->written + length > FP_UPDATE_DOWNLOAD_LIMIT)
-        return 0;
-    if (fwrite(data, 1, length, sink->file) != length)
-        return 0;
-    EVP_DigestUpdate(sink->digest, data, length);
-    sink->written += length;
-    return length;
-}
-
+#endif
 CURLcode fp_tls_set_ca(CURL *curl, const char *file, const char *pem) {
     if (pem) {
         struct curl_blob certificate = {(void *)pem, strlen(pem), CURL_BLOB_COPY};
@@ -144,102 +112,9 @@ CURLcode fp_tls_set_ca(CURL *curl, const char *file, const char *pem) {
     return file && *file ? curl_easy_setopt(curl, CURLOPT_CAINFO, file) : CURLE_OK;
 }
 
-int fp_update_download(const char *url, const char *ca, const char *ca_pem,
-                       const struct curl_slist *resolve, const char *dest,
-                       const char *expect_sha, uint64_t expect_size,
-                       char *error, size_t error_length) {
-    if (!url || !*url || !dest || !expect_sha || strlen(expect_sha) != 64) {
-        set_error(error, error_length, "invalid update request");
-        return -1;
-    }
-    FILE *file = update_fopen_wb(dest);
-    if (!file) {
-        update_error(error, error_length, "cannot create the staging file", errno);
-        return -1;
-    }
-    EVP_MD_CTX *digest = EVP_MD_CTX_new();
-    CURL *curl = curl_easy_init();
-    if (!digest || !curl) {
-        if (digest)
-            EVP_MD_CTX_free(digest);
-        if (curl)
-            curl_easy_cleanup(curl);
-        fclose(file);
-        update_remove_file(dest);
-        set_error(error, error_length, "cannot start the download");
-        return -1;
-    }
-    EVP_DigestInit_ex(digest, EVP_sha256(), NULL);
-    struct sink sink = {.file = file, .digest = digest, .written = 0};
-    char failure[CURL_ERROR_SIZE];
-    failure[0] = 0;
-
-    curl_easy_setopt(curl, CURLOPT_URL, url);
-    curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sink_write);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
-    curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, failure);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 15000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 300000L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl, CURLOPT_PROXY, "");
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_SSLVERSION, (long)CURL_SSLVERSION_TLSv1_2);
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-    CURLcode result = fp_tls_set_ca(curl, ca, ca_pem);
-    if (result == CURLE_OK)
-        result = curl_easy_perform(curl);
-    long status = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(curl);
-    int close_error = fclose(file);
-
-    if (result != CURLE_OK) {
-        EVP_MD_CTX_free(digest);
-        update_remove_file(dest);
-        set_error(error, error_length, failure[0] ? failure : curl_easy_strerror(result));
-        return -1;
-    }
-    if (status != 200) {
-        EVP_MD_CTX_free(digest);
-        update_remove_file(dest);
-        set_error(error, error_length, "the gateway refused the download");
-        return -1;
-    }
-    if (close_error) {
-        EVP_MD_CTX_free(digest);
-        update_remove_file(dest);
-        set_error(error, error_length, "cannot finish writing the staging file");
-        return -1;
-    }
-    unsigned char raw[EVP_MAX_MD_SIZE];
-    unsigned raw_length = 0;
-    EVP_DigestFinal_ex(digest, raw, &raw_length);
-    EVP_MD_CTX_free(digest);
-    char got[65];
-    update_hex(raw, raw_length, got);
-    if (!ascii_hex_eq(got, expect_sha)) {
-        update_remove_file(dest);
-        set_error(error, error_length, "package digest does not match");
-        return -1;
-    }
-    if (expect_size && sink.written != expect_size) {
-        update_remove_file(dest);
-        set_error(error, error_length, "package size does not match");
-        return -1;
-    }
-    return 0;
-}
-
-static int is_fastp2p_version(const char *output) {
-    if (strncmp(output, "fastp2p ", 8))
-        return 0;
-    const char *version = output + 8;
-    size_t length = strspn(version, "0123456789.");
-    return length > 0 && !strncmp(version + length, " ABI ", 5) &&
-           version[length + 5] >= '0' && version[length + 5] <= '9';
+static int matches_tag(char *output, const char *tag) {
+    output[strcspn(output, "\r\n")] = 0;
+    return tag && *tag && !strcmp(output, tag);
 }
 
 #ifdef _WIN32
@@ -275,7 +150,7 @@ static int service_state(SC_HANDLE service, DWORD *state) {
     *state = status.dwCurrentState;
     return 0;
 }
-static int probe_executable(const wchar_t *path) {
+static int probe_executable(const wchar_t *path, const char *tag) {
     SECURITY_ATTRIBUTES inheritable = {.nLength = sizeof(inheritable), .bInheritHandle = TRUE};
     HANDLE input, output;
     if (!CreatePipe(&input, &output, &inheritable, 0))
@@ -286,7 +161,7 @@ static int probe_executable(const wchar_t *path) {
     PROCESS_INFORMATION process;
     int ok = 0;
     if (SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) &&
-        swprintf(command, 4200, L"\"%ls\" --version", path) > 0 &&
+        swprintf(command, 4200, L"\"%ls\" --release-tag", path) > 0 &&
         CreateProcessW(path, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
                        &startup, &process)) {
         DWORD code = 1, available = 0, read = 0;
@@ -298,7 +173,7 @@ static int probe_executable(const wchar_t *path) {
                    ReadFile(input, version, available < sizeof(version) ? available : sizeof(version) - 1,
                             &read, NULL)) {
             version[read] = 0;
-            ok = is_fastp2p_version(version);
+            ok = matches_tag(version, tag);
         }
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
@@ -385,17 +260,7 @@ int fp_update_swap(const char *staged, const char *target, const char *service) 
         DeleteFileW(wide_staged);
     return ok ? 0 : -1;
 }
-int fp_update_apply(const char *staged, char *error, size_t error_length) {
-    char own[4096];
-    if (fp_update_own_path(own, sizeof(own))) {
-        set_error(error, error_length, "cannot locate the installed executable");
-        return -1;
-    }
-    wchar_t wide_staged[4096], wide_self[4096];
-    if (wide(staged, wide_staged, 4096) || wide(own, wide_self, 4096)) {
-        set_error(error, error_length, "cannot prepare the update");
-        return -1;
-    }
+int fp_update_managed(void) {
     SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     SC_HANDLE service = manager ? OpenServiceW(manager, L"" FP_UPDATE_SERVICE, SERVICE_QUERY_STATUS) : NULL;
     SERVICE_STATUS_PROCESS status;
@@ -406,11 +271,24 @@ int fp_update_apply(const char *staged, char *error, size_t error_length) {
         CloseServiceHandle(service);
     if (manager)
         CloseServiceHandle(manager);
-    if (!managed) {
+    return managed;
+}
+int fp_update_apply(const char *staged, const char *tag, char *error, size_t error_length) {
+    char own[4096];
+    if (fp_update_own_path(own, sizeof(own))) {
+        set_error(error, error_length, "cannot locate the installed executable");
+        return -1;
+    }
+    wchar_t wide_staged[4096], wide_self[4096];
+    if (wide(staged, wide_staged, 4096) || wide(own, wide_self, 4096)) {
+        set_error(error, error_length, "cannot prepare the update");
+        return -1;
+    }
+    if (!fp_update_managed()) {
         set_error(error, error_length, "Windows remote upgrade requires the fastp2p service");
         return -1;
     }
-    if (probe_executable(wide_staged)) {
+    if (probe_executable(wide_staged, tag)) {
         set_error(error, error_length, "package cannot run as a fastp2p executable");
         return -1;
     }
@@ -460,6 +338,7 @@ void fp_update_cleanup(void) {
     FindClose(search);
 }
 #else
+int fp_update_managed(void) { return 1; }
 int fp_update_own_path(char *out, size_t length) {
 #ifdef __APPLE__
     char buffer[4096];
@@ -512,7 +391,7 @@ static struct {
     char target[4096];
     char rollback[4240];
 } pending_update;
-static int probe_executable(const char *path) {
+static int probe_executable(const char *path, const char *tag) {
     int output[2];
     if (pipe(output))
         return -1;
@@ -528,7 +407,7 @@ static int probe_executable(const char *path) {
             _exit(127);
         if (output[1] != STDOUT_FILENO)
             close(output[1]);
-        char *const arguments[] = {(char *)path, "--version", NULL};
+        char *const arguments[] = {(char *)path, "--release-tag", NULL};
         execv(path, arguments);
         _exit(127);
     }
@@ -543,7 +422,7 @@ static int probe_executable(const char *path) {
                 ssize_t length = read(output[0], version, sizeof(version) - 1);
                 if (length > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
                     version[length] = 0;
-                    ok = is_fastp2p_version(version);
+                    ok = matches_tag(version, tag);
                 }
                 child = -1;
                 break;
@@ -706,7 +585,7 @@ int fp_update_swap_files(const char *own, const char *staged, const char *previo
     return 0;
 }
 
-int fp_update_apply(const char *staged, char *error, size_t error_length) {
+int fp_update_apply(const char *staged, const char *tag, char *error, size_t error_length) {
     if (pending_update.target[0]) {
         set_error(error, error_length, "an update is already pending");
         return -1;
@@ -721,7 +600,7 @@ int fp_update_apply(const char *staged, char *error, size_t error_length) {
         return -1;
     }
     fp_update_discard(staged);
-    if (probe_executable(adjacent)) {
+    if (probe_executable(adjacent, tag)) {
         unlink(adjacent);
         set_error(error, error_length, "package cannot run as a fastp2p executable");
         return -1;

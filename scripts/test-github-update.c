@@ -1,0 +1,116 @@
+// Exercise the release boundary without an installed service or network.
+#define FP_RELEASE_TAG "fastp2p-client-v2.0.204-cslee.9"
+#include "github_update.c"
+#include <assert.h>
+
+#define NEW_TAG "fastp2p-client-v2.0.204-cslee.10"
+#define HASH "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+static json_object *parse(const char *text) {
+    json_object *j = op_json(text, strlen(text));
+    assert(j);
+    return j;
+}
+
+static void check_policy(void) {
+    assert(fp_github_newer(NEW_TAG, FP_RELEASE_TAG));
+    assert(!fp_github_newer(FP_RELEASE_TAG, NEW_TAG));
+    assert(!fp_github_newer(NEW_TAG, NEW_TAG));
+    assert(!fp_github_newer(NEW_TAG "/evil", FP_RELEASE_TAG));
+    assert(!fp_github_newer(NEW_TAG, "development"));
+    assert(!fp_github_newer("fastp2p-client-v2.0.204-cslee.010", FP_RELEASE_TAG));
+    assert(!allowed_redirect("https://release-assets.githubusercontent.com.evil.org/path"));
+    assert(!allowed_redirect("https://release-assets.githubusercontent.com@evil.org/path"));
+    assert(!allowed_redirect("http://release-assets.githubusercontent.com/path"));
+    assert(allowed_redirect("https://release-assets.githubusercontent.com/path?a=1"));
+    json_object *j = parse("{\"source\":\"github\",\"tag\":\"" NEW_TAG "\",\"upgradeId\":1}");
+    assert(fp_github_order(j, FP_RELEASE_TAG));
+    json_object_object_add(j,"url",json_object_new_string("https://evil.invalid/bin"));
+    assert(!fp_github_order(j, FP_RELEASE_TAG));
+    json_object_object_del(j,"url");
+    json_object_object_add(j,"sha256",json_object_new_string(HASH));
+    assert(!fp_github_order(j, FP_RELEASE_TAG));
+    json_object_put(j);
+    j = parse("{\"source\":\"github\",\"tag\":\"" NEW_TAG "\\u0000x\",\"upgradeId\":2}");
+    assert(!fp_github_order(j, FP_RELEASE_TAG));
+    json_object_put(j);
+}
+
+static void check_metadata(void) {
+    char body[1024];
+    snprintf(body,sizeof(body),"{\"draft\":false,\"prerelease\":false,\"tag_name\":\"" NEW_TAG
+        "\",\"assets\":[{\"name\":\"%s\",\"size\":3,\"state\":\"uploaded\",\"digest\":\"sha256:" HASH "\"}]}",
+        fp_release_asset());
+    json_object *j=parse(body);
+    fp_github_job job={.tag=NEW_TAG};
+    assert(metadata(&job,j));
+    assert(job.size==3 && !strcmp(job.digest,HASH));
+    job.size=0;
+    json_object_object_add(j,"draft",json_object_new_boolean(1));
+    assert(!metadata(&job,j));
+    json_object_object_add(j,"draft",json_object_new_boolean(0));
+    json_object_object_add(j,"prerelease",json_object_new_boolean(1));
+    assert(!metadata(&job,j));
+    json_object_object_add(j,"prerelease",json_object_new_boolean(0));
+    json_object *asset=json_object_array_get_idx(op_get(j,"assets"),0);
+    json_object_object_add(asset,"name",json_object_new_string("wrong-platform"));
+    assert(!metadata(&job,j));
+    json_object_object_add(asset,"name",json_object_new_string(fp_release_asset()));
+    json_object_object_del(asset,"digest");
+    assert(!metadata(&job,j));
+    json_object_put(j);
+    job.file=tmpfile();
+    job.hash=EVP_MD_CTX_new();
+    job.size=3;
+    assert(job.file && job.hash);
+    for(int bad=0;bad<=1;++bad) {
+        job.used=0;
+        assert(EVP_DigestInit_ex(job.hash,EVP_sha256(),NULL));
+        assert(!receive("abcd",1,4,&job));
+        assert(receive(bad?"abd":"abc",1,3,&job)==3);
+        assert(verified(&job)==!bad);
+    }
+    EVP_MD_CTX_free(job.hash);
+    fclose(job.file);
+}
+
+// Optional read-only transport smoke test. Fetch a text manifest, never run it.
+static void check_public_api(void) {
+    fp_github_job job={0};
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK);
+    job.metadata=malloc(FP_MAX_JSON);
+    assert(job.metadata && fetch(&job,FP_API,0));
+    json_object *o=op_json(job.metadata,job.used);
+    unsigned fields[4];
+    const char *tag=string_field(o,"tag_name");
+    assert(parse_tag(tag,fields));
+    json_object *assets=op_get(o,"assets");
+    for (size_t i=0;i<json_object_array_length(assets);++i) {
+        json_object *a=json_object_array_get_idx(assets,i);
+        if (strcmp(string_field(a,"name"),"SHA256SUMS.txt")) continue;
+        job.size=op_integer(a,"size");
+        const char *d=string_field(a,"digest");
+        assert(job.size && job.size<65536 && strlen(d)==71 && !strncmp(d,"sha256:",7));
+        memcpy(job.digest,d+7,65);
+    }
+    assert(job.size);
+    job.used=0;
+    job.file=tmpfile();
+    job.hash=EVP_MD_CTX_new();
+    assert(job.file && job.hash && EVP_DigestInit_ex(job.hash,EVP_sha256(),NULL));
+    char url[320];
+    snprintf(url,sizeof(url),FP_DOWNLOAD "%s/SHA256SUMS.txt",tag);
+    assert(fetch(&job,url,1) && verified(&job));
+    printf("Verified GitHub API and release CDN for %s\n",tag);
+    EVP_MD_CTX_free(job.hash);
+    fclose(job.file);
+    free(job.metadata);
+    json_object_put(o);
+}
+
+int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--live")) { check_public_api();return 0; }
+    check_policy();
+    check_metadata();
+    return 0;
+}

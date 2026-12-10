@@ -1,6 +1,9 @@
 #include "platform.h"
 #include "fastp2p.h"
 #include "update.h"
+#ifdef FASTP2P_BUILTIN_TRUST
+#include "github_update.h"
+#endif
 #include "wire.h"
 #include "quic.h"
 #include "port_mapping.h"
@@ -876,6 +879,10 @@ struct fastp2p_client {
     int ws_connected;
     uint64_t ws_connected_at;
     uint64_t upgrade_stop_at;
+#ifdef FASTP2P_BUILTIN_TRUST
+    fp_github_job *github_job;
+    uint64_t github_next;
+#endif
     int gateway_tcp_probe_v2, gateway_tcp_probe_v3, gateway_tcp_probe_v4;
     size_t ws_remaining;
     op_buffer ws_rx, ws_tx;
@@ -2007,6 +2014,17 @@ static int ws_json(fastp2p_client *c, uint16_t main, uint16_t sub, json_object *
     const char *s = obj ? json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN) : "null";
     return ws_frame(c, main, sub, s, strlen(s));
 }
+#ifdef FASTP2P_BUILTIN_TRUST
+static void github_report(fastp2p_client *c, uint64_t id, const char *state, const char *reason) {
+    json_object *result = json_object_new_object();
+    op_ju(result, "upgradeId", id);
+    op_js(result, "state", state);
+    if (reason) op_js(result, "reason", reason);
+    ws_json(c, 6, 10, result);
+    json_object_put(result);
+}
+#endif
+
 static int push(fastp2p_client *c, const char *peer, uint16_t sub, json_object *obj) {
     op_buffer b = {0};
     uint8_t header[16];
@@ -15497,54 +15515,22 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
             emit(c,FASTP2P_EVENT_ERROR,revision,result,message);
         }
     } else if (main == 3 && sub == 18) {
-        const char *url = op_string(j, "url"), *sha = op_string(j, "sha256");
-        const char *version = op_string(j, "version");
-        uint64_t size = op_integer(j, "size"), upgrade = op_integer(j, "upgradeId");
-        const char *failure = NULL;
-        if (c->stopping || c->upgrade_stop_at) {
-            failure = "an update is already pending";
-        } else if (!*url || strlen(sha) != 64) {
-            failure = "invalid upgrade order";
-            emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EINVAL, "invalid upgrade order");
-        } else {
-            char staged[4200], error[256], message[192];
-            snprintf(staged, sizeof(staged), "%s", "");
-            snprintf(message, sizeof(message), "downloading build %s", *version ? version : "update");
-            emit(c, FASTP2P_EVENT_STATE, 0, 0, message);
-            if (fp_update_stage_path(staged, sizeof(staged))) {
-                failure = "cannot prepare the download directory";
-                emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, failure);
-            } else if (fp_update_download(url, c->ca, c->ca_pem, c->tls_host ? c->resolve : NULL,
-                                          staged, sha, size, error, sizeof(error))) {
-                emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, error);
-                failure = "cannot download or verify the update package";
-                fp_update_discard(staged);
-#ifdef __ANDROID__
+        // Never accept the legacy gateway-provided executable URL and digest.
+#ifdef FASTP2P_BUILTIN_TRUST
+        uint64_t id = op_integer(j, "upgradeId");
+        if (id && c->login_ok && c->report_ok && !c->stopping) {
+            const char *reason = NULL;
+            if (c->github_job || c->upgrade_stop_at || mono() < c->github_next) {
+                reason = "busy";
+            } else if (!(c->github_job = fp_github_start(j))) {
+                reason = "policy";
             } else {
-                char ready[4300];
-                snprintf(ready, sizeof(ready), "update-ready:%s", staged);
-                emit(c, FASTP2P_EVENT_STATE, 0, 0, ready);
+                c->github_next = mono() + 60 * NS;
+                emit(c, FASTP2P_EVENT_STATE, 0, 0, "checking GitHub release");
             }
-#else
-            } else if (fp_update_apply(staged, error, sizeof(error))) {
-                fp_update_discard(staged);
-                emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, error);
-                failure = c->error;
-            } else {
-                emit(c, FASTP2P_EVENT_STATE, 0, 0, "installing the new build");
-                c->upgrade_stop_at = mono() + 500 * MS;
-            }
+            github_report(c, id, reason ? "failed" : "downloading", reason);
+        }
 #endif
-        }
-        if (upgrade) {
-            json_object *result = json_object_new_object();
-            op_ju(result, "upgradeId", upgrade);
-            op_js(result, "state", failure ? "failed" : "accepted");
-            if (failure)
-                op_js(result, "detail", failure);
-            ws_json(c, 6, 10, result);
-            json_object_put(result);
-        }
     } else if (main == 3 && sub == 9) {
         c->relay_neg_cache_until = 0;
         c->relay_neg_cache_streak = 0;
@@ -22521,6 +22507,13 @@ static void report_client(fastp2p_client *c) {
     op_js(j, "os", FASTP2P_PLATFORM_OS);
     op_js(j, "hostname", c->hostname);
     op_js(j, "version", WIRE_VERSION);
+#ifdef FASTP2P_BUILTIN_TRUST
+    if (*fp_release_tag()) {
+        op_js(j, "releaseTag", fp_release_tag());
+        op_js(j, "updateAsset", fp_release_asset());
+        op_ju(j, "githubUpdate", fp_github_enabled());
+    }
+#endif
     op_js(j, "lanIP", lan_v4);
     attach_lan_ip_list(c, j);
     op_ju(j, "publicIPPort", c->public_port);
@@ -27158,6 +27151,19 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
     if (!c || !c->running || c->in_callback || c->stepping)
         return FASTP2P_ESTATE;
     c->stepping = 1;
+#ifdef FASTP2P_BUILTIN_TRUST
+    uint64_t upgrade_id;
+    const char *failure;
+    if (!c->stopping && fp_github_finish(&c->github_job, &upgrade_id, &failure)) {
+        if (c->login_ok) github_report(c, upgrade_id, failure ? "failed" : "installing", failure);
+        if (failure) {
+            emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, "GitHub update failed");
+        } else {
+            emit(c, FASTP2P_EVENT_STATE, 0, 0, "installing verified GitHub release");
+            c->upgrade_stop_at = mono() + 500 * MS;
+        }
+    }
+#endif
     if (c->upgrade_stop_at &&
         (!op_buffer_size(&c->ws_tx) || mono() >= c->upgrade_stop_at)) {
         c->upgrade_stop_at = 0;
@@ -27583,6 +27589,9 @@ int fastp2p_client_stop(fastp2p_client *c) {
     }
     c->stopping = 1;
     c->running = 0;
+#ifdef FASTP2P_BUILTIN_TRUST
+    fp_github_cancel(&c->github_job);
+#endif
     client_firewall_join(c);
 #if defined(__linux__) && !defined(__ANDROID__)
     if (c->fw4_refresh_at)

@@ -57,6 +57,16 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 
 **配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
 
+### 由网关通知的 GitHub 更新
+
+正式版 CLI 支持管理员在网关的“客户端更新”页面选择设备、确认重启后通知升级。客户端自行查询 [固定仓库的最新正式版](https://github.com/leeechsh/fastp2p/releases/latest)，仅接受与通知完全一致、且比当前标签更新的版本。按主版本、次版本、补丁和 cslee 编号逐项比较。用 `fastp2p --release-tag` 查看完整标签。普通本地构建显示 `development`，不接受远程更新。可在客户端服务环境中设置 `FASTP2P_DISABLE_GITHUB_UPDATE=1` 并重启服务以停用。
+
+- macOS arm64、x86_64 和 Linux x86_64、aarch64、armv7 硬浮点、riscv64、mips64el 使用独立可执行文件。Windows x64 仅支持已安装的 fastp2p 系统服务。Android 和嵌入式 SDK 不接受此指令。旧客户端需先手动升级一次。
+- 客户端使用公共 TLS 信任链访问 GitHub API、GitHub 下载地址和发行文件 CDN，无需网关代下载。Linux 需安装系统 CA 证书。网络受限、API 限流或查不到对应文件时拒绝升级。每台客户端最多同时下载一份，发起后有 60 秒冷却。
+- 安装前核对 GitHub API 中的文件大小和 SHA-256，拒绝额外的下载地址、摘要、脚本和降级指令。文件通过校验后再运行其 `--release-tag` 核对目标版本。校验依赖 GitHub 的发布权限和构建流程，未使用独立的离线签名密钥。
+- 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 在启动新程序的 `exec` 调用失败时尝试恢复旧文件。Windows 由服务更新助手完成替换和启动检查。进程已经启动但连接不上网关时，需要手动排查，不能依靠自动回退。
+- GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从已有压缩包中提取固定路径的常规文件，附加到 Release 并写入 `SHA256SUMS.txt`，保留原安装包。发布前检查每个自更新文件是否包含目标标签。
+
 ### 公网打洞使用哪个网络出口？
 
 公网 NAT/STUN 探测、TCP 打洞和 UDP/QUIC 对端流量默认按 IPv4、IPv6 分别选出口。共享 UDP 端口按报文选接口，仍可接收局域网数据。网关登录（WSS）、普通应用转发、回环、私网和共享地址段 `100.64.0.0/10` 沿用原有路由。

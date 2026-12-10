@@ -23,6 +23,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/*.py
           python3 scripts/test-installer.py
+          python3 scripts/test-release-assets.py
           python3 scripts/embed-bootstrap.py --input common/bootstrap.json --output "$RUNNER_TEMP/bootstrap.h"
           python3 scripts/sdk-metadata.py --check-inputs
           python3 scripts/check-packaging-inputs.py
