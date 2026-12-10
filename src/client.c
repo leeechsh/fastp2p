@@ -1,7 +1,7 @@
 #include "platform.h"
 #include "fastp2p.h"
 #include "update.h"
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
 #include "github_update.h"
 #endif
 #include "wire.h"
@@ -879,7 +879,7 @@ struct fastp2p_client {
     int ws_connected;
     uint64_t ws_connected_at;
     uint64_t upgrade_stop_at;
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
     fp_github_job *github_job;
     uint64_t github_next;
 #endif
@@ -2014,7 +2014,7 @@ static int ws_json(fastp2p_client *c, uint16_t main, uint16_t sub, json_object *
     const char *s = obj ? json_object_to_json_string_ext(obj, JSON_C_TO_STRING_PLAIN) : "null";
     return ws_frame(c, main, sub, s, strlen(s));
 }
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
 static void github_report(fastp2p_client *c, uint64_t id, const char *state, const char *reason) {
     json_object *result = json_object_new_object();
     op_ju(result, "upgradeId", id);
@@ -15516,7 +15516,7 @@ static void control_message(fastp2p_client *c, uint16_t main, uint16_t sub, cons
         }
     } else if (main == 3 && sub == 18) {
         // Never accept the legacy gateway-provided executable URL and digest.
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
         uint64_t id = op_integer(j, "upgradeId");
         if (id && c->login_ok && c->report_ok && !c->stopping) {
             const char *reason = NULL;
@@ -22507,7 +22507,7 @@ static void report_client(fastp2p_client *c) {
     op_js(j, "os", FASTP2P_PLATFORM_OS);
     op_js(j, "hostname", c->hostname);
     op_js(j, "version", WIRE_VERSION);
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
     if (*fp_release_tag()) {
         op_js(j, "releaseTag", fp_release_tag());
         op_js(j, "updateAsset", fp_release_asset());
@@ -27151,7 +27151,7 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
     if (!c || !c->running || c->in_callback || c->stepping)
         return FASTP2P_ESTATE;
     c->stepping = 1;
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
     uint64_t upgrade_id;
     const char *failure;
     if (!c->stopping && fp_github_finish(&c->github_job, &upgrade_id, &failure)) {
@@ -27589,7 +27589,7 @@ int fastp2p_client_stop(fastp2p_client *c) {
     }
     c->stopping = 1;
     c->running = 0;
-#ifdef FASTP2P_BUILTIN_TRUST
+#ifdef FASTP2P_GITHUB_UPDATE
     fp_github_cancel(&c->github_job);
 #endif
     client_firewall_join(c);

@@ -147,7 +147,8 @@ if(FASTP2P_BUILD_CLI)
     find_package(Threads REQUIRED)
     target_link_libraries(fastp2p_cli_core PRIVATE Threads::Threads)
   endif()
-  target_compile_definitions(fastp2p_cli_core PUBLIC FASTP2P_STATIC PRIVATE FASTP2P_BUILTIN_TRUST)
+  # Android also embeds the trust anchor, but only the CLI links the self-updater.
+  target_compile_definitions(fastp2p_cli_core PUBLIC FASTP2P_STATIC PRIVATE FASTP2P_BUILTIN_TRUST FASTP2P_GITHUB_UPDATE)
   target_include_directories(fastp2p_cli_core PUBLIC include src common)
   target_link_libraries(fastp2p_cli_core PUBLIC fastp2p_quic fastp2p_port_mapping ${FASTP2P_WEB_TARGET} ${FASTP2P_JSON_TARGET} ${FASTP2P_CRYPTO_TARGET}
     PRIVATE fastp2p_bootstrap)
