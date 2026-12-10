@@ -20,7 +20,9 @@ static unsigned bound_interface(op_socket fd, int v6) {
     op_socklen n = sizeof(index);
     assert(!op_getsockopt(fd, v6 ? IPPROTO_IPV6 : IPPROTO_IP,
                           v6 ? IPV6_UNICAST_IF : IP_UNICAST_IF, &index, &n));
-    return v6 ? index : ntohl(index);
+    /* Winsock returns both interface indices in host order. Only the
+     * IPv4 setter takes a network-order index. */
+    return index;
 #else
     (void)v6;
     char name[IF_NAMESIZE] = "";
@@ -91,7 +93,14 @@ int main(int argc, char **argv) {
             if (type < 2) {
                 int rc = op_pin_public_peer(fd, &peer.u.sa, peer.len);
                 if (physical && !selected) assert(rc < 0 && errno == ENETUNREACH);
-                else assert(!rc && bound_interface(fd, v6) == selected);
+                else {
+                    int saved_errno = errno;
+                    unsigned actual = bound_interface(fd, v6);
+                    if (rc || actual != selected)
+                        fprintf(stderr, "IPv%d socket type %d: pin rc=%d errno=%d expected=%u got=%u\n",
+                                v6 ? 6 : 4, type, rc, saved_errno, selected, actual);
+                    assert(!rc && actual == selected);
+                }
             } else if (physical && !selected) {
                 assert(op_underlay_sendto(fd, "x", 1, 0, &peer.u.sa, peer.len) < 0 && errno == ENETUNREACH);
             }
