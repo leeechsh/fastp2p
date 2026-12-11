@@ -498,8 +498,19 @@ static int service_or_client(int argc, char **argv) {
         endpoint = "/private/var/fastp2p/control.sock";
     }
 #else
-    if (system)
+    if (system) {
         endpoint = "/var/run/fastp2p-control.sock";
+        /* Units written before the local control service may mount /run
+         * read-only (ProtectSystem=strict). Keep the tunnel running there,
+         * as earlier releases did, and leave the tray and TUI unavailable. A
+         * lock held by another instance still fails below. */
+        if (access("/var/run", W_OK) && (errno == EROFS || errno == EACCES || errno == EPERM)) {
+            fprintf(stderr, "/var/run is not writable (%s): running without the local control "
+                            "endpoint. Run `fastp2p setup-service` to update the service unit.\n",
+                    strerror(errno));
+            return client_loop(argc, argv);
+        }
+    }
 #endif
     signal(SIGPIPE, SIG_IGN);
 #endif
