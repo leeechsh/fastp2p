@@ -308,7 +308,8 @@ static int wide(const char *s, WCHAR *w, int n) {
 }
 /* AF_UNIX requires write access even to query status. Never inherit a grant
  * from the directory on the management socket. Bind first, then set the
- * socket's own DACL before listen; do not follow the NTFS reparse point. */
+ * socket's own DACL before listen; do not follow the NTFS reparse point.
+ * SetSecurityInfo reads the old descriptor too, so READ_CONTROL is needed. */
 static int windows_acl(const char *name, int view) {
     WCHAR path[256];
     if (!wide(name, path, 256))
@@ -350,7 +351,7 @@ static int windows_acl(const char *name, int view) {
     PACL acl = NULL;
     if (SetEntriesInAclW(count, entries, NULL, &acl) != ERROR_SUCCESS)
         return -1;
-    HANDLE h = CreateFileW(path, WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    HANDLE h = CreateFileW(path, READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     int ok = h != INVALID_HANDLE_VALUE &&
              SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
@@ -392,8 +393,8 @@ static int interactive_process(DWORD pid) {
 static PSID peer_sid(op_socket fd, DWORD *pid) {
     DWORD bytes = 0;
     ULONG id = 0;
-    if (WSAIoctl(fd, SIO_AF_UNIX_GETPEERPID, NULL, 0, &id, sizeof(id), &bytes, NULL, NULL) ||
-        bytes != sizeof(id) || !id)
+    /* Windows fills in the PID but leaves the returned byte count at 0. */
+    if (WSAIoctl(fd, SIO_AF_UNIX_GETPEERPID, NULL, 0, &id, sizeof(id), &bytes, NULL, NULL) || !id)
         return NULL;
     *pid = id;
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id), token = NULL;
