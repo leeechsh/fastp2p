@@ -13,16 +13,30 @@ preset = json.loads(Path(sys.argv[2]).read_text())
 tag = subprocess.check_output([client, '--release-tag']).strip()
 
 
-def check_profile(host, port, digest, valid):
+def probe_profile(profile, valid):
     path = Path('local profile.json')
-    profile = dict(network=dict(ServerHost=host, ServerPort=port, Node='probeLab', Token=1),
-                   CACertBuiltin=digest)
     data = json.dumps(profile).encode()
     path.write_bytes(data)
     result = subprocess.run([client, '--check-update-profile', path], capture_output=True, timeout=5)
-    assert (result.returncode == 0) == valid, (host, port, result.returncode)
-    assert result.stdout.strip() == (tag if valid else b'')
+    assert (result.returncode == 0) == valid, (profile['network']['Node'], result.returncode)
+    assert result.stdout.strip() == (tag if valid else b''), result.stdout
     assert path.read_bytes() == data
+
+
+def check_profile(host, port, digest, valid):
+    probe_profile(dict(network=dict(ServerHost=host, ServerPort=port, Node='probeLab', Token=1),
+                       CACertBuiltin=digest), valid)
+
+
+def check_sdwan_profile():
+    # The installed updater compares the complete stdout to the release tag.
+    # Destroying a validation client must not run the platform DNS cleanup.
+    sdwan = dict(Subnet='10.8.0.0/24', Address='10.8.0.1',
+                 Peers=[dict(Node='remoteLab', Address='10.8.0.2')])
+    profile = dict(network=dict(Node='probeLab', Token=1), sdwan=sdwan)
+    probe_profile(profile, True)
+    sdwan['Address'] = '10.9.0.1'
+    probe_profile(profile, False)
 
 
 def supervisor_recovery():
@@ -53,6 +67,8 @@ def supervisor_recovery():
 
 with tempfile.TemporaryDirectory() as directory:
     os.chdir(directory)
+    if sys.platform in ('darwin', 'linux'):
+        check_sdwan_profile()
     if preset['ca']:
         digest = hashlib.sha256(preset['ca'].encode()).hexdigest()
         host, port = preset['host'], preset['port']

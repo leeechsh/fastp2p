@@ -28202,7 +28202,9 @@ int fastp2p_client_stop(fastp2p_client *c) {
     c->fw_applied_set = 0;
 #endif
     sdwan_close_lan_probes(c);
-    if (c->sdwan)
+    // Offline profile probes parse SD-WAN but never start it. Teardown can
+    // remove the live service's DNS settings and write to the probe's stdout.
+    if (c->sdwan && !c->validate_only)
         fp_sdwan_stop(c->sdwan);
     c->sdwan_retry_at = 0;
     c->sdwan_retry_delay = 0;
