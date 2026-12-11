@@ -1,0 +1,61 @@
+package main
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+// fakeService stands in for the installation and the administrator prompt.
+func fakeService(t *testing.T, state service.State, result error) chan service.Action {
+	t.Helper()
+	t.Setenv("FASTP2P_UI_SOCKET", filepath.Join(t.TempDir(), "absent"))
+	actions := make(chan service.Action, 4)
+	oldInspect, oldRun := inspect, runService
+	t.Cleanup(func() { inspect, runService = oldInspect, oldRun })
+	inspect = func() service.State { return state }
+	runService = func(_ context.Context, a service.Action) error {
+		actions <- a
+		if result == nil && a == service.Install {
+			state.Installed = true
+		}
+		return result
+	}
+	return actions
+}
+
+func TestInstallFromSettings(t *testing.T) {
+	actions := fakeService(t, service.State{Checked: true}, nil)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, newModel(cx)) }, nsgotest.Size(480, 760))
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:后台服务未安装") })
+	app.Press("id:uninstall")
+	if !app.Exists("text:后台服务未安装") || len(actions) != 0 {
+		t.Fatal("uninstall should not run without a service")
+	}
+	app.Press("id:service")
+	if a := <-actions; a != service.Install {
+		t.Fatal("unexpected action")
+	}
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:后台服务已安装，可以连接") })
+	app.WaitUntil(time.Second, func() bool { return app.Exists("text:重新安装后台服务") })
+}
+
+func TestManualCommandAndCancel(t *testing.T) {
+	cmd := service.Command("/opt/fastp2p/fastp2p", service.Install)
+	fakeService(t, service.State{Checked: true}, service.ManualError{Command: cmd})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, newModel(cx)) }, nsgotest.Size(480, 760))
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:安装后台服务") })
+	app.Press("id:service")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:需要管理员权限，请在终端运行：" + cmd) })
+
+	fakeService(t, service.State{Checked: true, Installed: true, Outdated: true}, service.ErrCanceled)
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, newModel(cx)) }, nsgotest.Size(480, 760))
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:更新后台服务") })
+	app.Press("id:service")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已取消，后台服务没有改动") })
+}

@@ -365,7 +365,7 @@ static int remove_profile(void) {
         int certificate = strlen(name) == length + 68 && !strncmp(name, prefix, length) &&
             strspn(name + length, "0123456789abcdef") == 64 && !strcmp(name + length + 64, ".pem");
         if (certificate || !strcmp(name, "config.conf") || !strcmp(name, "config.conf.previous") ||
-            !strcmp(name, "config.conf.identity"))
+            !strcmp(name, "config.conf.identity") || !strcmp(name, "config.conf.ui-state"))
             failed |= unlinkat(dirfd(directory), name, 0) && errno != ENOENT;
     }
     closedir(directory);

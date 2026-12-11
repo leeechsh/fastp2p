@@ -1,0 +1,191 @@
+// Package service installs, updates and removes the FastP2P system service.
+// Creating the virtual network adapter needs administrator rights, so the C core
+// runs as a system service; only these operations ask for them, through the
+// system's own prompt. Connecting, disconnecting and configuring do not.
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Action int
+
+const (
+	Install   Action = iota // install, update or repair; keeps the profile
+	Uninstall               // keeps the profile and node identity
+	Purge                   // also removes the profile and node identity
+)
+
+func (a Action) args() []string {
+	switch a {
+	case Install:
+		return []string{"setup-service"}
+	case Uninstall:
+		return []string{"uninstall", "--keep-config"}
+	default:
+		return []string{"uninstall"}
+	}
+}
+
+// State is what the interface can see without administrator rights.
+type State struct {
+	Checked   bool   // false until the first inspection finishes
+	Installed bool   // the system service is registered
+	Core      string // core program shipped with the interface, "" if absent
+	Outdated  bool   // the shipped program is newer than the installed one
+}
+
+// ErrCanceled means the user dismissed the administrator prompt.
+var ErrCanceled = errors.New("已取消")
+
+// ManualError carries a command to run in a terminal where the interface
+// cannot show an administrator prompt itself.
+type ManualError struct{ Command string }
+
+func (e ManualError) Error() string {
+	return "需要管理员权限，请在终端运行：" + e.Command
+}
+
+// Bundled finds the core program shipped next to the interface.
+func Bundled() string {
+	if p := os.Getenv("FASTP2P_UI_CORE"); p != "" {
+		return regular(p)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	return regular(filepath.Join(filepath.Dir(exe), coreName))
+}
+
+func regular(p string) string {
+	if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+	}
+	return ""
+}
+
+func Inspect() State {
+	s := State{Checked: true, Installed: installed(), Core: Bundled()}
+	if s.Installed && s.Core != "" {
+		s.Outdated = outdated(s.Core, installedBinary())
+	}
+	return s
+}
+
+// The gateway can update the installed program on its own, so it may be newer
+// than the one shipped with the interface: compare release tags, never offer a
+// downgrade. Development builds have no tag and fall back to the file digest.
+func outdated(shipped, current string) bool {
+	if a, b := releaseOf(shipped), releaseOf(current); a != nil && b != nil {
+		return Newer(a, b)
+	}
+	a, errA := digest(shipped)
+	b, errB := digest(current)
+	// An unreadable installed program is reported as current: reinstalling
+	// stays available in the menu.
+	return errA == nil && errB == nil && !bytes.Equal(a, b)
+}
+
+var tagRE = regexp.MustCompile(`^fastp2p-client-v(\d{1,9})\.(\d{1,9})\.(\d{1,9})-cslee\.(\d{1,9})$`)
+
+// ParseTag returns the four numbers of a stable release tag, or nil.
+func ParseTag(tag string) []int {
+	m := tagRE.FindStringSubmatch(strings.TrimSpace(tag))
+	if m == nil {
+		return nil
+	}
+	v := make([]int, 4)
+	for i := range v {
+		v[i], _ = strconv.Atoi(m[i+1])
+	}
+	return v
+}
+
+// Newer reports whether release a comes after release b.
+func Newer(a, b []int) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return false
+}
+
+func releaseOf(program string) []int {
+	if program == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, "--release-tag")
+	quiet(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return ParseTag(string(out))
+}
+
+func digest(p string) ([]byte, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, err
+	}
+	return h.Sum(nil), nil
+}
+
+// Run performs a with administrator rights. Removal uses the shipped program
+// when there is one, so it never runs a file it is about to delete.
+func Run(ctx context.Context, a Action) error {
+	program := Bundled()
+	if program == "" && a != Install {
+		program = regular(installedBinary())
+	}
+	if program == "" {
+		return errors.New("找不到随界面附带的 FastP2P 核心程序，请重新下载完整的安装包")
+	}
+	return elevate(ctx, program, a)
+}
+
+// Command is the terminal form of a, for documentation and manual use.
+func Command(program string, a Action) string {
+	parts := []string{"sudo", quote(program)}
+	return strings.Join(append(parts, a.args()...), " ")
+}
+
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// failure turns the last line a privileged command printed into an error.
+func failure(output []byte, fallback string) error {
+	lines := strings.FieldsFunc(strings.TrimSpace(string(output)), func(r rune) bool { return r == '\n' || r == '\r' })
+	if len(lines) == 0 {
+		lines = []string{""}
+	}
+	last := strings.TrimSpace(lines[len(lines)-1])
+	if last == "" {
+		last = fallback
+	}
+	return errors.New("后台服务操作失败：" + last)
+}

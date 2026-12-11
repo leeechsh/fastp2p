@@ -1,6 +1,7 @@
 #include "fastp2p.h"
 #include "identity_file.h"
 #include "install.h"
+#include "ui_control.h"
 #include "config_sync.h"
 #include "notices.h"
 #include "update.h"
@@ -18,10 +19,15 @@
 #include <json-c/json.h>
 #ifndef _WIN32
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/stat.h>
+#endif
 #endif
 
 static volatile sig_atomic_t interrupted;
 static int was_online;
+static int managed_ui;
+static char **control_argv;
 static int config_start_failed;
 static uint64_t cleanup_online_since, cleanup_next;
 static void signal_stop(int sig) {
@@ -59,8 +65,11 @@ static const char *beijing_stamp(void) {
 static char persisted_node[32];
 static void event(fastp2p_client *c, const fastp2p_event *e, void *user) {
     (void)user;
+    if (managed_ui && e->type == FASTP2P_EVENT_ERROR && !strcmp(e->message, "gateway rejected login"))
+        fp_ui_login_result(1);
     static const char *types[] = {"state", "error", "tunnel", "forward", "heartbeat"};
     if (e->state == FASTP2P_ONLINE && e->type == FASTP2P_EVENT_STATE) {
+        if (managed_ui) fp_ui_login_result(0);
         was_online = 1;
         fp_config_sync_online(fastp2p_client_public_port(c));
         cleanup_online_since=op_monotonic_ns();cleanup_next=0;
@@ -110,6 +119,7 @@ static void usage(void) {
     puts("fastp2p --version                     print the client and ABI version\n"
          "fastp2p --install <16-digit token>    verify the gateway, install the client and start it at boot\n"
          "fastp2p --uninstall [--keep-config]   stop and remove the service (--keep-config keeps the profile)\n"
+         "fastp2p setup-service                 install or update the service for the desktop interface; no token\n"
          "\n"
          "The host service manager starts the client; the command line it uses is not\n"
          "meant to be typed. --licenses prints the bundled open-source notices.");
@@ -153,6 +163,11 @@ static int client_main(int argc, char **argv) {
     }
 #endif
     if(argc==2&&!strcmp(argv[1],"--installer-abi")) {puts("2");return 0;}
+    /* 1: setup-service and the local control endpoint for the desktop and terminal interfaces. */
+    if (argc == 2 && !strcmp(argv[1], "--control-abi")) {
+        puts("1");
+        return 0;
+    }
 #ifdef __linux__
     if (argc == 2 && !strcmp(argv[1], "--root-service-abi")) {
         puts("1");
@@ -181,11 +196,12 @@ static int client_main(int argc, char **argv) {
         return 0;
     }
     if(argc==4&&!strcmp(argv[1],"--relocate-profile"))return fastp2p_profile_relocate(argv[2],argv[3])?1:0;
-    char **original_argv = argv;
+    char **original_argv = control_argv ? control_argv : argv;
     if (argc == 2 && !strcmp(argv[1], "--licenses")) {
         return fwrite(fastp2p_notices, 1, sizeof(fastp2p_notices), stdout) == sizeof(fastp2p_notices) ? 0 : 1;
     }
     if (argc > 1 && !strcmp(argv[1], "install")) return fastp2p_install_command(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "setup-service")) return fastp2p_setup_service_command(argc, argv);
     if (argc == 5 && !strcmp(argv[1], "--apply-update")) {
         return fp_update_swap(argv[2], argv[3], argv[4]) ? 1 : 0;
     }
@@ -367,7 +383,7 @@ static int client_main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 #endif
     signal(SIGINT, signal_stop);
-    if (fastp2p_runtime_begin(config_file, background)) {
+    if (!managed_ui && fastp2p_runtime_begin(config_file, background)) {
         fputs("Cannot open the FastP2P runtime log or start another service instance.\n", stderr);
         fastp2p_client_destroy(client); json_object_put(root); return 1;
     }
@@ -380,6 +396,10 @@ static int client_main(int argc, char **argv) {
     time_t deadline = run_seconds ? time(NULL) + (time_t)run_seconds : 0;
     while (!interrupted && !fastp2p_runtime_stopping() && (!deadline || time(NULL) < deadline) &&
            fastp2p_client_state(client) != FASTP2P_STOPPED) {
+        if (managed_ui) {
+            fp_ui_tick(client, 0);
+            if (!fp_ui_wanted()) break;
+        }
         rv = fastp2p_client_step(client, 10);
         if (!persisted_node[0] && fastp2p_client_state(client) == FASTP2P_ONLINE) {
             const char *assigned = fastp2p_client_node(client);
@@ -403,7 +423,7 @@ static int client_main(int argc, char **argv) {
         }
         if (fp_config_sync_tick()) {rv=FP_CONFIG_RELOAD;break;}
     }
-    if (!was_online && !interrupted && !fastp2p_runtime_stopping() && rv != FP_CONFIG_RELOAD)
+    if ((!managed_ui || fp_ui_wanted()) && !was_online && !interrupted && !fastp2p_runtime_stopping() && rv != FP_CONFIG_RELOAD)
         rv = FASTP2P_EIO;
 done:
     if (verify_start && !was_online)
@@ -413,7 +433,7 @@ done:
     fastp2p_client_destroy(client);
     if (rv == FP_CONFIG_RELOAD && fastp2p_runtime_stopping())
         rv = 0;
-    fastp2p_runtime_end();
+    if (!managed_ui) fastp2p_runtime_end();
     if (!verify_start && fp_update_run_pending(original_argv))
         rv = FASTP2P_EIO;
     json_object_put(root);
@@ -429,6 +449,92 @@ static int client_loop(int argc,char **argv) {
     } while(result==FP_CONFIG_RELOAD && !interrupted && !fastp2p_runtime_stopping());
     fp_config_sync_close();
     return result==FP_CONFIG_RELOAD?0:result==2?2:result?1:0;
+}
+
+/* The host service stays alive when the network instance is stopped. The
+ * explicit entry also starts with an empty profile for first-run enrollment. */
+static int service_or_client(int argc, char **argv) {
+    const char *profile = NULL, *endpoint = NULL;
+    int explicit_control = argc == 6 && !strcmp(argv[1], "control") &&
+                           !strcmp(argv[2], "--config") && !strcmp(argv[4], "--socket");
+    char machine[4096];
+    if (explicit_control) {
+        profile = argv[3];
+        endpoint = argv[5];
+    } else {
+        if (argc < 2 || (strcmp(argv[1], "run") && strcmp(argv[0], "service")))
+            return client_loop(argc, argv);
+        int background = 0;
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--background"))
+                background = 1;
+            if (!strcmp(argv[i], "--config") && i + 1 < argc)
+                profile = argv[++i];
+        }
+        if (!background || !profile || fastp2p_service_profile(machine) ||
+            !fastp2p_paths_equal(machine, profile))
+            return client_loop(argc, argv);
+    }
+    int system = !explicit_control;
+#ifdef _WIN32
+    char socket_path[4096];
+    if (system) {
+        const char *base = getenv("ProgramFiles");
+        if (!base || snprintf(socket_path, sizeof(socket_path), "%s\\fastp2p\\control.sock",
+                              base) >= (int)sizeof(socket_path))
+            return 1;
+        endpoint = socket_path;
+    }
+#else
+#ifdef __APPLE__
+    if (system) {
+        const char *dir = "/private/var/fastp2p";
+        struct stat st;
+        if ((mkdir(dir, 0755) && errno != EEXIST) || lstat(dir, &st) ||
+            !S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022)) {
+            fputs("Unsafe or unavailable FastP2P control directory.\n", stderr);
+            return 1;
+        }
+        endpoint = "/private/var/fastp2p/control.sock";
+    }
+#else
+    if (system)
+        endpoint = "/var/run/fastp2p-control.sock";
+#endif
+    signal(SIGPIPE, SIG_IGN);
+#endif
+    if (system && fastp2p_runtime_prepare(profile)) return 1;
+    if (fp_ui_begin(profile, endpoint, system)) {
+        fputs("Cannot open FastP2P local control endpoint. Check directory ownership, socket "
+              "support and other instances.\n",
+              stderr);
+        return 1;
+    }
+    if (fastp2p_runtime_begin(profile, system)) {
+        fp_ui_close();
+        return 1;
+    }
+    signal(SIGTERM, signal_stop);
+    signal(SIGINT, signal_stop);
+    control_argv = explicit_control ? argv : NULL;
+    managed_ui = 1;
+    char *run[] = {argv[0], "run", "--config", (char *)profile, NULL};
+    while (!interrupted && !fastp2p_runtime_stopping()) {
+        if (!fp_ui_wanted()) {
+            fp_ui_tick(NULL, 1);
+            continue;
+        }
+        persisted_node[0] = 0;
+        (void)client_loop(explicit_control ? 4 : argc, explicit_control ? run : argv);
+        if (fp_ui_wanted() && !interrupted && !fastp2p_runtime_stopping()) {
+            fp_ui_failed();
+        }
+    }
+    fp_ui_close();
+    fastp2p_runtime_end();
+    managed_ui = 0;
+    control_argv = NULL;
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -473,7 +579,7 @@ int main(int argc, char **argv) {
                 return 2;
             path = profile;
         }
-        return fastp2p_service_dispatch(path, argc - 1, argv + 1, client_loop);
+        return fastp2p_service_dispatch(path, argc - 1, argv + 1, service_or_client);
     }
-    return client_loop(argc, argv);
+    return service_or_client(argc, argv);
 }

@@ -23085,13 +23085,15 @@ static void gateway_failed(fastp2p_client *c) {
 }
 static void gateway_failed_curl(fastp2p_client *c, CURLcode rv) {
     gateway_retry_next_family(c, 1);
-    char message[448];
-    if (c->curl_error[0])
-        snprintf(message, sizeof(message), "WSS connection failed: %s (curl %d): %s",
-                 curl_easy_strerror(rv), (int)rv, c->curl_error);
+    long http = 0;
+    if (c->ws) (void)curl_easy_getinfo(c->ws, CURLINFO_RESPONSE_CODE, &http);
+    char message[192];
+    if (http == 401 || http == 403)
+        snprintf(message, sizeof(message), "gateway rejected login");
     else
-        snprintf(message, sizeof(message), "WSS connection failed: %s (curl %d)",
-                 curl_easy_strerror(rv), (int)rv);
+        /* An extended curl error may include the credential-bearing login URL. */
+        snprintf(message, sizeof(message), "WSS connection failed: %s (curl %d, HTTP %ld)",
+                 curl_easy_strerror(rv), (int)rv, http);
     emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, message);
     close_gateway(c);
 }
@@ -28060,3 +28062,60 @@ uint16_t fastp2p_client_public_port(const fastp2p_client *c) {
 const char *fastp2p_client_last_error(const fastp2p_client *c) {
     return c ? c->error : "invalid client";
 }
+
+#ifdef FASTP2P_GITHUB_UPDATE
+/* Snapshot the local view only. A gateway login never proves a peer is ready. */
+static json_object *ui_peer(json_object *index, const char *name) {
+    if (!name || !*name)
+        return NULL;
+    json_object *p = NULL;
+    if (!json_object_object_get_ex(index, name, &p)) {
+        p = json_object_new_object();
+        json_object_object_add(p, "name", json_object_new_string(name));
+        json_object_object_add(p, "link", json_object_new_string("none"));
+        json_object_object_add(index, name, p);
+    }
+    return p;
+}
+json_object *fp_ui_peers(const fastp2p_client *c) {
+    json_object *index = json_object_new_object(), *out = json_object_new_array();
+    if (c && c->sdwan) {
+        const fp_sdwan *s = c->sdwan;
+        for (unsigned i = 0; i < s->peer_count; ++i) {
+            json_object *p = ui_peer(index, s->peers[i].node);
+            for (unsigned r = 0; p && r < s->route_count; ++r) {
+                if (s->routes[r].owner != (int)i || s->routes[r].bits != 32)
+                    continue;
+                uint32_t ip = s->routes[r].network;
+                char text[16];
+                snprintf(text, sizeof(text), "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255,
+                         (ip >> 8) & 255, ip & 255);
+                json_object_object_add(p, "ip", json_object_new_string(text));
+                break;
+            }
+        }
+    }
+    for (int i = 0; c && i < NA; ++i)
+        if (c->apps[i].used)
+            ui_peer(index, c->apps[i].peer);
+    for (int i = 0; c && i < NT; ++i) {
+        const tunnel *t = &c->tunnels[i];
+        if (!t->state || t->relay_link >= 0)
+            continue;
+        json_object *p = ui_peer(index, t->relay_wait ? t->relay_peer : t->peer);
+        if (!p)
+            continue;
+        const char *old = op_string(p, "link");
+        const char *next = tunnel_ready(t) ? (t->relay_wait ? "relay" : "direct") : "pending";
+        if (!strcmp(old, "direct") || (!strcmp(old, "relay") && !strcmp(next, "pending")))
+            continue;
+        json_object_object_add(p, "link", json_object_new_string(next));
+    }
+    json_object_object_foreach(index, name, peer) {
+        (void)name;
+        json_object_array_add(out, json_object_get(peer));
+    }
+    json_object_put(index);
+    return out;
+}
+#endif

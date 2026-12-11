@@ -549,6 +549,78 @@ int fastp2p_uninstall_command(int argc, char **argv) {
               : "fastp2p service and client configuration removed.");
     return 0;
 }
+/* Registers the system service without enrolling. The local control endpoint then
+ * takes the gateway and token, so the desktop interface needs administrator rights
+ * only here. An existing profile and node identity are kept, which also makes this
+ * the way to update or repair the service. */
+int fastp2p_setup_service_command(int argc, char **argv) {
+    (void)argv;
+    if (argc != 2) return 2;
+#ifdef _WIN32
+    if (!fastp2p_service_elevated()) {
+        fputs("fastp2p setup-service needs an elevated administrator prompt.\n", stderr);
+        return 1;
+    }
+#elif defined(__linux__) || defined(__APPLE__)
+    if (geteuid()) {
+        fputs("fastp2p setup-service needs root; run it with sudo.\n", stderr);
+        return 1;
+    }
+#else
+    fputs("This platform does not provide a system service.\n", stderr);
+    return 2;
+#endif
+    char profile[4096];
+    if (fastp2p_service_profile(profile) || fastp2p_service_prepare(profile)) {
+        fputs("Cannot prepare the system configuration directory.\n", stderr);
+        return 1;
+    }
+    json_object *root = fastp2p_profile_read(profile);
+    if (root && strcmp(field(root, "product"), "fastp2p")) {
+        json_object_put(root);
+        fputs("Refusing to replace an unrelated configuration file.\n", stderr);
+        return 2;
+    }
+    if (!root) {
+#ifdef _WIN32
+        WCHAR existing[4096];
+        int exists = wide(profile, existing) || GetFileAttributesW(existing) != INVALID_FILE_ATTRIBUTES;
+#else
+        struct stat existing;
+        int exists = !lstat(profile, &existing) || errno != ENOENT;
+#endif
+        if (exists) {
+            fputs("Existing profile cannot be read; repair or remove it first.\n", stderr);
+            return 1;
+        }
+        if (fastp2p_profile_write_machine(profile, "{\"product\":\"fastp2p\"}")) {
+            fputs("Cannot create the service profile.\n", stderr);
+            return 1;
+        }
+    }
+    json_object_put(root);
+#ifdef _WIN32
+    if (fastp2p_service_remove()) {
+        fputs("Cannot stop the previous service.\n", stderr);
+        return 1;
+    }
+#else
+    if (fastp2p_remove_autostart(profile)) {
+        fputs("Cannot stop the previous service.\n", stderr);
+        return 1;
+    }
+#endif
+    if (fastp2p_service_install(profile, NULL)) {
+        fputs("The system service could not be installed or did not keep running.\n", stderr);
+        return 1;
+    }
+#ifdef _WIN32
+    (void)fastp2p_service_cleanup_previous();
+#endif
+    fastp2p_install_note("service installed for local control");
+    puts("fastp2p service installed");
+    return 0;
+}
 int fastp2p_name_token(const char *path, char out[17]) {
     const char *name = path ? path : "";
     for (const char *p = name; *p; ++p)

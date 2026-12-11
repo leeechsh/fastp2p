@@ -4,6 +4,7 @@
 #include <stddef.h>
 int fastp2p_install_command(int argc, char **argv);
 int fastp2p_uninstall_command(int argc, char **argv);
+int fastp2p_setup_service_command(int argc, char **argv);
 int fastp2p_default_profile(char out[4096]);
 int fastp2p_service_profile(char out[4096]);
 int fastp2p_paths_equal(const char *a, const char *b);

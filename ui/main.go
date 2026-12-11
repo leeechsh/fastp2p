@@ -1,0 +1,233 @@
+package main
+
+import (
+	"errors"
+
+	"github.com/leeechsh/fastp2p/ui/internal/control"
+	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/nsgo-dev/nsgo/core"
+	"net"
+	"reflect"
+	"strconv"
+	"strings"
+)
+
+type model struct {
+	owner  *core.Scope
+	client control.Client
+	state  *core.Signal[control.Status]
+	notice *core.Signal[string]
+	busy   *core.Signal[bool]
+	svc    *core.Signal[service.State]
+}
+
+func newModel(cx *core.Scope) *model {
+	m := &model{cx, control.Default(), core.NewSignalFunc(cx, control.Status{State: "loading"}, func(a, b control.Status) bool { return reflect.DeepEqual(a, b) }), core.NewSignal(cx, ""), core.NewSignal(cx, false), core.NewSignal(cx, service.State{})}
+	ctx := cx.Context()
+	go m.client.Watch(ctx, func(s control.Status) { cx.Post(func() { m.state.Set(s) }) })
+	m.refresh()
+	// Look again whenever the service appears or disappears.
+	reachable := true
+	cx.Effect(func() {
+		now := m.state.Get().State != "unavailable"
+		if now != reachable {
+			reachable = now
+			m.refresh()
+		}
+	})
+	return m
+}
+
+// Replaced in tests, which must not depend on this machine's installation.
+var (
+	inspect    = service.Inspect
+	runService = service.Run
+)
+
+// refresh inspects the installation off the interface thread: it reads files.
+func (m *model) refresh() {
+	go func() {
+		s := inspect()
+		m.owner.Post(func() { m.svc.Set(s) })
+	}()
+}
+
+var serviceDone = map[service.Action]string{
+	service.Install:   "后台服务已安装，可以连接",
+	service.Uninstall: "后台服务已卸载，配置和节点身份已保留",
+	service.Purge:     "后台服务、配置和节点身份已删除",
+}
+
+// manage asks the system for administrator rights; only these actions need them.
+func (m *model) manage(a service.Action) {
+	if m.busy.Get() {
+		return
+	}
+	if a != service.Install && !m.svc.Get().Installed {
+		m.notice.Set("后台服务未安装")
+		return
+	}
+	m.busy.Set(true)
+	m.notice.Set("正在等待管理员授权…")
+	ctx := m.owner.Context()
+	go func() {
+		err := runService(ctx, a)
+		s := inspect()
+		m.owner.Post(func() {
+			m.busy.Set(false)
+			m.svc.Set(s)
+			switch {
+			case errors.Is(err, service.ErrCanceled):
+				m.notice.Set("已取消，后台服务没有改动")
+			case err != nil:
+				m.notice.Set(err.Error())
+			default:
+				m.notice.Set(serviceDone[a])
+			}
+		})
+	}()
+}
+
+// message is the line under the status. The generic "service unreachable"
+// error gives way to anything more specific.
+func message(m *model) string {
+	s, v := m.state.Get(), m.svc.Get()
+	if s.Error != "" && s.State != "unavailable" {
+		return s.Error
+	}
+	if n := m.notice.Get(); n != "" {
+		return n
+	}
+	if s.State == "unavailable" && v.Checked && !v.Installed {
+		return ""
+	}
+	return s.Error
+}
+func serviceText(v service.State, s control.Status) string {
+	switch {
+	case !v.Checked:
+		return "正在检查后台服务"
+	case !v.Installed:
+		return "后台服务未安装。创建虚拟网卡需要管理员权限，安装时系统会要求验证一次，之后连接和断开不再需要。"
+	case v.Outdated:
+		return "后台服务与本程序附带的版本不同，可以更新。"
+	case s.State == "unavailable":
+		return "后台服务已安装，但暂时连不上：可能正在启动，或当前账户没有操作权限。"
+	}
+	return "后台服务已安装"
+}
+func installLabel(v service.State) string {
+	switch {
+	case v.Checked && !v.Installed:
+		return "安装后台服务"
+	case v.Outdated:
+		return "更新后台服务"
+	}
+	return "重新安装后台服务"
+}
+func (m *model) send(cx *core.Scope, r control.Request, done func()) {
+	if m.busy.Get() {
+		return
+	}
+	m.busy.Set(true)
+	m.notice.Set("")
+	ctx := m.owner.Context()
+	go func() {
+		err := m.client.Do(ctx, r)
+		m.owner.Post(func() {
+			m.busy.Set(false)
+			if err != nil {
+				m.notice.Set(err.Error())
+			} else {
+				m.notice.Set("操作已提交")
+				if done != nil {
+					cx.Post(done)
+				}
+			}
+		})
+	}()
+}
+func stateText(s control.Status, v service.State) string {
+	if s.State == "unavailable" && v.Checked && !v.Installed {
+		return "后台服务未安装"
+	}
+	label := map[string]string{"loading": "正在读取服务状态", "unavailable": "本机服务不可用", "stopped": "已断开", "connecting": "正在连接网关", "online": "已登录网关", "reconnecting": "正在重新连接", "failed": "连接失败"}[s.State]
+	if s.Node != "" {
+		label += " · " + s.Node
+	}
+	return label
+}
+func linkText(p control.Peer) string {
+	v := map[string]string{"direct": "直连", "relay": "中继", "pending": "建链中", "none": "未建链"}[p.Link]
+	return strings.TrimSpace(p.Name+"  "+p.IP) + "  ·  " + v
+}
+func action(s control.Status) (string, string) {
+	if s.Wanted {
+		return "断开连接", "disconnect"
+	}
+	return "连接", "connect"
+}
+func button(id string, label func() string, fn func()) core.Node {
+	return core.View{TestID: id, Role: core.RoleButton, LabelFunc: label, Class: "px-3 py-1 rounded bg-blue-700", OnPress: func(core.PressEvent) { fn() }, Children: []core.Node{core.Text{ContentFunc: label, Class: "text-white"}}}
+}
+func screen(cx *core.Scope, m *model) core.Node {
+	addr := core.NewSignal(cx, "")
+	key := core.NewSignal(cx, "")
+	edited := false
+	cx.Effect(func() {
+		s := m.state.Get()
+		if !edited && s.Host != "" {
+			addr.Set(net.JoinHostPort(s.Host, strconv.Itoa(s.Port)))
+		}
+	})
+	save := func() {
+		h, p, err := net.SplitHostPort(strings.TrimSpace(addr.Get()))
+		n, e := strconv.Atoi(p)
+		if err != nil || h == "" || e != nil || n < 1 || n > 65535 {
+			m.notice.Set("请输入主机和端口，例如 vpn.example.com:27183")
+			return
+		}
+		k := key.Get()
+		if k != "" && (len(k) != 16 || k[0] == '0' || strings.Trim(k, "0123456789") != "") {
+			m.notice.Set("Token 需要 16 位十进制数字，首位不能为零")
+			return
+		}
+		m.send(cx, control.Request{Op: "configure", Host: h, Port: n, Token: k}, func() { key.Set(""); edited = false })
+	}
+	toggle := func() { _, op := action(m.state.Get()); m.send(cx, control.Request{Op: op}, nil) }
+	cx.OnKeyWith("mod+q", core.KeyOptions{When: core.KeyAlways}, cx.Quit)
+	field := "h-9 px-2 rounded border border-neutral-400 text-neutral-900 bg-white"
+	return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "p-4 gap-2", Children: []core.Node{
+		core.Text{Content: "FastP2P", Class: "text-xl font-semibold"},
+		core.Text{ContentFunc: func() string { return stateText(m.state.Get(), m.svc.Get()) }},
+		core.Text{Content: "服务器地址（主机:端口）"},
+		core.Input{TestID: "server", Value: addr.Get, OnChange: func(v string) { edited = true; addr.Set(v) }, Placeholder: "vpn.example.com:27183", Class: field, MaxLength: 258},
+		core.Text{ContentFunc: func() string {
+			if m.state.Get().Configured {
+				return "Token 已设置，同一服务器可留空"
+			}
+			return "Token"
+		}},
+		core.Input{TestID: "token", Value: key.Get, Masked: true, NoAutoCorrect: true, MaxLength: 16, OnChange: key.Set, Class: field},
+		core.View{Class: "flex-row gap-2", Children: []core.Node{button("save", func() string { return "保存配置" }, save), button("toggle", func() string { v, _ := action(m.state.Get()); return v }, toggle)}},
+		core.Text{ContentFunc: func() string { return message(m) }},
+		core.Text{Content: "本机可见的对端", Class: "font-semibold"},
+		core.Text{ContentFunc: func() string {
+			s := m.state.Get()
+			rows := make([]string, 0, len(s.Peers))
+			for _, p := range s.Peers {
+				rows = append(rows, linkText(p))
+			}
+			if len(rows) == 0 {
+				return "暂无节点"
+			}
+			return strings.Join(rows, "\n")
+		}},
+		core.Text{Content: "后台服务", Class: "font-semibold"},
+		core.Text{ContentFunc: func() string { return serviceText(m.svc.Get(), m.state.Get()) }},
+		core.View{Class: "flex-row gap-2", Children: []core.Node{
+			button("service", func() string { return installLabel(m.svc.Get()) }, func() { m.manage(service.Install) }),
+			button("uninstall", func() string { return "卸载后台服务" }, func() { m.manage(service.Uninstall) })}},
+		core.Text{Content: "卸载会保留配置和节点身份，重新安装后可直接连接。"},
+		core.Text{Content: "退出界面不会断开连接。终端用 Tab 切换，Enter 确认，Ctrl+Q 退出。"}}}}}
+}

@@ -1,0 +1,208 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/leeechsh/fastp2p/ui/internal/control"
+	"golang.org/x/term"
+)
+
+var cliCommands = [][2]string{
+	{"status", "查看后台服务状态"},
+	{"configure --server 主机[:端口] [--token-stdin]", "设置网关和 Token。默认端口 27183；Token 从标准输入读取，或在终端中输入（不回显）；同一服务器可留空，沿用已保存的 Token"},
+	{"connect [--wait 秒]", "连接并等待登录网关，默认最多 30 秒"},
+	{"disconnect", "断开，后台服务继续运行"},
+}
+
+func cliUsage() string {
+	var b strings.Builder
+	b.WriteString("用法：\n")
+	if runtime.GOOS == "linux" {
+		b.WriteString("  fastp2p-tui\n      打开终端界面\n")
+	}
+	for _, c := range cliCommands {
+		b.WriteString("  " + cliName() + " " + c[0] + "\n      " + c[1] + "\n")
+	}
+	return b.String()
+}
+
+// runCLI handles the non-interactive commands. It reports whether args named one.
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	c := control.Default()
+	ctx := context.Background()
+	fail := func(err error) (bool, int) {
+		fmt.Fprintln(stderr, "FastP2P:", err)
+		return true, 1
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(stdout, cliUsage())
+		return true, 0
+	case "status":
+		s, err := c.Get(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		printStatus(stdout, s)
+		return true, 0
+	case "configure":
+		f := flag.NewFlagSet("configure", flag.ContinueOnError)
+		f.SetOutput(stderr)
+		server := f.String("server", "", "gateway host[:port]")
+		fromStdin := f.Bool("token-stdin", false, "read the token from standard input")
+		if f.Parse(args[1:]) != nil || f.NArg() != 0 {
+			return true, 2
+		}
+		host, port, err := splitServer(*server)
+		if err != nil {
+			return fail(err)
+		}
+		token, err := readToken(stdin, stderr, *fromStdin)
+		if err != nil {
+			return fail(err)
+		}
+		if err := c.Do(ctx, control.Request{Op: "configure", Host: host, Port: port, Token: token}); err != nil {
+			return fail(err)
+		}
+		fmt.Fprintf(stdout, "已保存：%s。运行 %s connect 连接。\n", net.JoinHostPort(host, strconv.Itoa(port)), cliName())
+		return true, 0
+	case "connect":
+		f := flag.NewFlagSet("connect", flag.ContinueOnError)
+		f.SetOutput(stderr)
+		wait := f.Int("wait", 30, "seconds to wait for the gateway login")
+		if f.Parse(args[1:]) != nil || f.NArg() != 0 {
+			return true, 2
+		}
+		if err := c.Do(ctx, control.Request{Op: "connect"}); err != nil {
+			return fail(err)
+		}
+		s, err := waitFor(ctx, c, time.Duration(*wait)*time.Second, func(s control.Status) bool {
+			return s.State == "online" || s.State == "failed" || (s.Error != "" && s.State != "connecting")
+		})
+		if err != nil {
+			return fail(err)
+		}
+		printStatus(stdout, s)
+		if s.State != "online" {
+			fmt.Fprintf(stderr, "FastP2P: 还没有登录网关，后台会继续重试。用 %s status 查看\n", cliName())
+			return true, 1
+		}
+		return true, 0
+	case "disconnect":
+		if err := c.Do(ctx, control.Request{Op: "disconnect"}); err != nil {
+			return fail(err)
+		}
+		fmt.Fprintln(stdout, "已断开，后台服务继续运行")
+		return true, 0
+	}
+	fmt.Fprint(stderr, cliUsage())
+	return true, 2
+}
+
+// cliName is how users start this program from a shell.
+func cliName() string {
+	if runtime.GOOS == "darwin" {
+		return "/Applications/FastP2P.app/Contents/MacOS/fastp2p-ui"
+	}
+	return "fastp2p-tui"
+}
+
+// cliCommand reports whether arg names one of the commands above. Finder may
+// pass other arguments when it opens the app.
+func cliCommand(arg string) bool {
+	switch arg {
+	case "help", "-h", "--help", "status", "configure", "connect", "disconnect":
+		return true
+	}
+	return false
+}
+
+func splitServer(v string) (string, int, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", 0, errors.New("请用 --server 指定网关，例如 vpn.example.com 或 vpn.example.com:27183")
+	}
+	host, port := v, 27183
+	if h, p, err := net.SplitHostPort(v); err == nil {
+		n, e := strconv.Atoi(p)
+		if e != nil || n < 1 || n > 65535 {
+			return "", 0, errors.New("端口无效")
+		}
+		host, port = h, n
+	} else if strings.Count(v, ":") > 1 && !strings.HasPrefix(v, "[") {
+		host = v // a bare IPv6 address
+	}
+	host = strings.Trim(host, "[]")
+	if host == "" {
+		return "", 0, errors.New("网关主机无效")
+	}
+	return host, port, nil
+}
+
+func readToken(stdin io.Reader, stderr io.Writer, fromStdin bool) (string, error) {
+	var token string
+	if f, ok := stdin.(*os.File); !fromStdin && ok && term.IsTerminal(int(f.Fd())) {
+		fmt.Fprint(stderr, "Token（16 位数字，同一服务器可留空）：")
+		b, err := term.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(stderr)
+		if err != nil {
+			return "", errors.New("无法读取 Token")
+		}
+		token = string(b)
+	} else if fromStdin {
+		line, err := bufio.NewReader(io.LimitReader(stdin, 64)).ReadString('\n')
+		if err != nil && err != io.EOF {
+			return "", errors.New("无法读取 Token")
+		}
+		token = line
+	}
+	token = strings.TrimSpace(token)
+	if token != "" && (len(token) != 16 || token[0] == '0' || strings.Trim(token, "0123456789") != "") {
+		return "", errors.New("Token 需要 16 位十进制数字，首位不能为零")
+	}
+	return token, nil
+}
+
+func waitFor(ctx context.Context, c control.Client, limit time.Duration, done func(control.Status) bool) (control.Status, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		s, err := c.Get(ctx)
+		if err != nil {
+			return s, err
+		}
+		if done(s) || !time.Now().Before(deadline) {
+			return s, nil
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+func printStatus(w io.Writer, s control.Status) {
+	fmt.Fprintln(w, "状态："+stateText(s, inspect()))
+	if s.Host != "" {
+		fmt.Fprintln(w, "网关："+net.JoinHostPort(s.Host, strconv.Itoa(s.Port)))
+	}
+	if s.State != "unavailable" && !s.Configured {
+		fmt.Fprintf(w, "配置：尚未设置服务器和 Token，运行 sudo %s configure --server 主机[:端口]\n", cliName())
+	}
+	if s.Error != "" {
+		fmt.Fprintln(w, "错误："+s.Error)
+	}
+	for _, p := range s.Peers {
+		fmt.Fprintln(w, "节点："+linkText(p))
+	}
+}

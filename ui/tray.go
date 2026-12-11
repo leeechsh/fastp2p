@@ -1,0 +1,114 @@
+//go:build !nsgotui && (darwin || windows)
+
+package main
+
+import (
+	"bytes"
+	"github.com/leeechsh/fastp2p/ui/internal/control"
+	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"runtime"
+)
+
+func icon() []byte {
+	im := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			a, b := x-8, y-16
+			c := x - 23
+			if a*a+b*b < 36 || c*c+b*b < 36 || (x > 7 && x < 24 && b*b < 6) {
+				im.SetNRGBA(x, y, color.NRGBA{45, 128, 218, 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, im)
+	return buf.Bytes()
+}
+func main() {
+	// The macOS installer configures the service through the app's own program.
+	// Windows builds have no console, so they only open the tray.
+	if runtime.GOOS == "darwin" && len(os.Args) > 1 && cliCommand(os.Args[1]) {
+		_, code := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+		os.Exit(code)
+	}
+	nsgo.Run(trayApp, nsgo.HideDock())
+}
+
+// purge asks first: the node identity cannot be recovered.
+func purge(cx *core.Scope, m *model) {
+	base.ShowAlertDialog(cx, base.AlertDialog{
+		Title:       "卸载后台服务并删除配置？",
+		Description: "将删除网关地址、Token 和节点身份。以后重新安装时，本机会以新设备的身份加入，需要新的 Token 或邀请码。",
+		Actions:     []core.AlertAction{{Label: "取消", Role: core.AlertCancel}, {Label: "删除", Role: core.AlertDestructive}},
+	}, func(label string) {
+		if label == "删除" {
+			m.manage(service.Purge)
+		}
+	})
+}
+
+func trayApp(cx *core.Scope) {
+	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
+	m := newModel(cx)
+	settings := func() {
+		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "FastP2P · 连接设置", Key: "settings", Width: 430, Height: 640}, func(s *core.Scope) core.Node { return screen(s, m) })
+	}
+	login := core.NewSignal(cx, false)
+	desktop.LaunchAtLogin(cx, func(on bool) { cx.Post(func() { login.Set(on) }) })
+	// On a first manual start without the service, show where to install it.
+	shown := desktop.LaunchedAtLogin(cx)
+	cx.Effect(func() {
+		if v := m.svc.Get(); v.Checked && !shown {
+			shown = true
+			if !v.Installed {
+				cx.Post(settings)
+			}
+		}
+	})
+	desktop.NewTray(cx, desktop.TrayOptions{Icon: icon(), Template: true, Tooltip: "FastP2P", Menu: func() []desktop.MenuItem {
+		s, v, busy := m.state.Get(), m.svc.Get(), m.busy.Get()
+		rows := []desktop.MenuItem{{Label: stateText(s, v), Disabled: true}}
+		if text := message(m); text != "" {
+			rows = append(rows, desktop.MenuItem{Label: text, Disabled: true})
+		}
+		install := func() { m.manage(service.Install) }
+		if v.Checked && !v.Installed {
+			rows = append(rows, desktop.MenuItem{Label: "安装后台服务…", Disabled: busy, OnSelect: install})
+		} else {
+			lbl, op := action(s)
+			rows = append(rows, desktop.MenuItem{Label: lbl, Disabled: busy || !s.Configured, OnSelect: func() { m.send(cx, control.Request{Op: op}, nil) }})
+			if v.Outdated {
+				rows = append(rows, desktop.MenuItem{Label: "更新后台服务…", Disabled: busy, OnSelect: install})
+			}
+		}
+		var peers []desktop.MenuItem
+		for _, p := range s.Peers {
+			peers = append(peers, desktop.MenuItem{Label: linkText(p), Disabled: true})
+		}
+		manage := []desktop.MenuItem{
+			{Label: installLabel(v) + "…", Disabled: busy, OnSelect: install},
+			{Label: "卸载，保留配置…", Disabled: busy || !v.Installed, OnSelect: func() { m.manage(service.Uninstall) }},
+			{Label: "卸载并删除配置…", Disabled: busy || !v.Installed, OnSelect: func() { purge(cx, m) }},
+		}
+		return append(rows,
+			desktop.MenuItem{Label: "节点", Items: peers, Disabled: len(peers) == 0},
+			desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{Label: "后台服务", Items: manage},
+			desktop.MenuItem{Label: "登录时打开 FastP2P", Checkable: true, Checked: login.Get(), OnSelect: func() {
+				on := !login.Get()
+				desktop.SetLaunchAtLogin(cx, on)
+				login.Set(on)
+			}},
+			desktop.MenuItem{Separator: true},
+			desktop.MenuItem{Label: "退出托盘", Role: desktop.MenuQuit})
+	}})
+}

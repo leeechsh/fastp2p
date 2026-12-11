@@ -1,0 +1,121 @@
+# FastP2P 托盘与终端界面
+
+界面是独立的 Go 模块，使用 NSGo v0.6.0。Windows 与 macOS 使用系统托盘，Linux 使用终端界面。网络由 C 服务负责，界面附带同版本的 C 核心程序。GitHub Release 和网关页面上的安装命令安装的就是界面版。
+
+## 安装和管理后台服务
+
+创建虚拟网卡需要管理员权限，所以网络由系统服务以 root 或 LocalSystem 身份运行，界面以普通用户身份运行。只有安装、更新和卸载服务需要管理员验证，连接、断开和修改配置都不需要。
+
+| 操作 | 位置 | 说明 |
+| --- | --- | --- |
+| 安装后台服务 | 设置窗口；托盘菜单在未安装时显示 | 用界面附带的核心程序运行 `fastp2p setup-service`，不需要 Token。已有配置和节点身份保留 |
+| 更新后台服务 | 已安装的程序与附带的不同时出现 | 同一命令，替换程序并重启服务 |
+| 卸载，保留配置 | 设置窗口；托盘「后台服务」 | `fastp2p uninstall --keep-config`，重新安装后可直接连接 |
+| 卸载并删除配置 | 托盘「后台服务」，会先确认 | `fastp2p uninstall`，节点身份一并删除 |
+| 登录时打开 FastP2P | 托盘菜单 | 只控制托盘，后台服务本身总是开机启动 |
+
+- **macOS**：弹出系统的管理员密码框。核心程序在 `FastP2P.app/Contents/MacOS/fastp2p`，安装到 `/usr/local/fastp2p/fastp2p`，由 launchd 服务 `top.fastp2p` 运行。
+- **Windows**：弹出 UAC 确认。核心程序 `fastp2p.exe` 与界面放在同一目录。
+- **Linux**：终端界面占用屏幕，无法转交给 sudo，所以界面显示要运行的命令，例如 `sudo './fastp2p' setup-service`。界面本身以 root 运行时直接执行。
+
+首次手动打开托盘、后台服务又未安装时，界面会打开设置窗口。安装后在设置窗口填写服务器和 Token 再连接。
+
+`setup-service` 也可以直接在终端运行。它与 `--install <Token>` 不同：不连接网关，不校验 Token，只注册服务并创建空配置。服务启动后等待界面写入配置。
+
+## 一键安装
+
+客户端仓库的 `scripts/install.sh.in`（macOS、Linux）和 `scripts/install.ps1.in`（Windows）是安装脚本模板。发布时 `scripts/render_installer.py` 写入版本、下载地址、各安装包的 SHA-256 和内置网关，生成 Release 里的 `install.sh` 和 `install.ps1`。网关域名下的 `macos/install`、`linux/install` 都提供 `install.sh`，`windows/install` 提供 `install.ps1`。
+
+```sh
+curl -fsSL 'https://connect.cslee.cc/linux/install' | bash -s -- --token 1234567890123456
+curl -fsSL 'https://connect.cslee.cc/macos/install' | bash            # 在终端询问 Token，可留空
+curl -fsSL 'https://connect.cslee.cc/linux/install' | bash -s -- --server vpn.example.com:27183 --no-prompt
+```
+
+脚本先下载并校验安装包，再询问 Token，最后用 sudo 一次完成安装：
+
+1. 检查能否创建虚拟网卡（`fastp2p --check-sdwan`）。
+2. macOS 退出正在运行的托盘，把 `FastP2P.app` 装到 `/Applications`。Linux 创建用户组 `fastp2p`，安装 `/usr/local/fastp2p/fastp2p-tui` 和 `/usr/local/bin/fastp2p-tui`，并把当前用户加入该组，重新登录后不用 sudo 就能操作界面。
+3. 运行附带核心的 `setup-service`，安装或更新系统服务，保留已有配置和节点身份。
+4. 有 Token 时保存配置并连接。Token 通过标准输入传给服务，不出现在 sudo 的参数里。
+5. macOS 以当前用户打开托盘。
+
+重装或更新时，不带参数就沿用已保存的服务器和 Token。带 `--token` 会先断开再改配置，因为服务在连接状态下不接受修改。指定了另一个服务器但没给 Token 时，如果那个服务器以前存过 Token 就切换过去，否则保留原配置并恢复连接。解压出的程序要能执行，`/tmp` 以 noexec 挂载时脚本改用 `/var/tmp` 或家目录，也可以用 `TMPDIR` 指定。
+
+没有 Token 也能安装，之后在托盘的设置窗口或终端界面里填写，也可以用命令行。macOS 的命令是 `/Applications/FastP2P.app/Contents/MacOS/fastp2p-ui`，Linux 是 `fastp2p-tui`：
+
+```sh
+sudo fastp2p-tui configure --server vpn.example.com:27183   # 在终端输入 Token，不回显
+echo 1234567890123456 | sudo fastp2p-tui configure --server vpn.example.com --token-stdin
+sudo fastp2p-tui connect          # 等待登录网关，默认最多 30 秒
+fastp2p-tui status
+sudo fastp2p-tui disconnect
+```
+
+其他选项：`--no-connect` 只保存不连接，`--package 文件` 使用已下载的安装包（仍校验 SHA-256），`--dry-run` 只下载校验，`--uninstall` 卸载并保留配置，`--purge` 卸载并删除配置。支持 macOS arm64、x86_64（在 Rosetta 下运行时也装 arm64 版），Linux x86_64、aarch64；Linux 的核心静态链接，不依赖 glibc 版本。
+
+Windows 在管理员 PowerShell 中运行 `& ([scriptblock]::Create((irm 'https://connect.cslee.cc/windows/install'))) -Token 1234567890123456`。脚本校验 zip 和核心的控制接口版本，把 `fastp2p.exe` 和 `fastp2p-ui.exe` 装到 `C:\Program Files\fastp2p`，有 Token 时运行 `fastp2p install --service`（Token 经环境变量传入，不出现在命令行），没有时运行 `setup-service`，最后以当前用户打开托盘。还支持 `-NoPrompt`、`-Package`、`-DryRun`、`-Uninstall`、`-Purge`。脚本只用 ASCII 字符，避免 Windows PowerShell 5 按本地代码页读错。
+
+### 打包
+
+```sh
+python3 scripts/package.py --target macos-arm64 --ui fastp2p-ui --core fastp2p --out dist --version 2.0.204
+```
+
+目标为 `macos-arm64`、`macos-x86_64`、`windows-x86_64`、`linux-x86_64`、`linux-aarch64`，输出 `dist/fastp2p-gui-<目标>.zip`（Linux 为 `.tar.gz`），内含界面、核心、README 和依赖许可证。macOS 包做本地签名，未公证。GitHub Actions 用同一个脚本打包。
+
+## 使用
+
+在「连接设置」输入主机和端口，例如 `vpn.example.com:27183`。IPv6 地址带方括号。Token 是 16 位十进制数字。点击「保存配置」后点击「连接」。更改配置前先断开。同一服务器留空 Token 会沿用已保存的凭据，更换主机或端口必须重新输入。内置网关使用自带的信任锚；其他网关默认使用系统 CA。已有配置中的私有 CA 可在同一地址使用，更换地址会清除原来的 CA 设置。
+
+「已登录网关」表示本机网关连接已就绪。「节点」显示本地组网配置、应用和隧道所知的对端；网关的全网设备清单不会下发给普通客户端。只有 C 核心确认隧道已就绪才显示直连或中继。没有已知的节点 IP 时只显示名称与链路状态。退出托盘或关闭终端不会断开网络。主动断开时关闭网络实例，保存选择，服务继续等待本机命令。
+
+## 本地开发与独立试用
+
+从本目录运行 Go 1.27.5 或兼容的新版本。Go 工具链或模块首次下载需要联网。修改界面只需重编本模块。编译 CLI、SDK 或 OpenWrt 包仍沿用原有 CMake 工程，无需安装 Go。
+
+```sh
+# macOS 托盘
+go build -tags nsgo_release -trimpath -o fastp2p-ui .
+
+# Linux TUI
+CGO_ENABLED=0 go build -tags nsgo_release,nsgotui -trimpath -o fastp2p-tui .
+
+# Windows 托盘（本轮未在 Windows 实机运行）
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags nsgo_release -trimpath -ldflags="-H=windowsgui" -o fastp2p-ui.exe .
+```
+
+不想安装系统服务时，可以让核心以普通用户运行一个独立实例，Linux 也可以用 `scripts/start-user-session.sh`。实例使用独立的用户配置目录 `~/.fastp2p-ui-preview`，无需管理员权限，退出界面后服务仍在。可以用两个终端运行独立实例。以下命令在**解压后的目录**执行，服务以前台方式运行，可用 Ctrl+C 结束；不需要停止或替换已安装的系统服务。不要用正式服务的配置文件测试。
+
+```sh
+# 终端一。选择短路径，Unix 套接字的路径长度有限。
+umask 077
+state="$HOME/.fastp2p-ui-preview"
+mkdir -p "$state"
+./fastp2p control --config "$state/profile" --socket "$state/control.sock"
+
+# 终端二，选择与系统对应的一条
+FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./FastP2P.app/Contents/MacOS/fastp2p-ui
+FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastp2p-tui
+```
+
+用户级实例适合测试配置、登录及普通转发。创建 TUN 与修改系统路由仍需要系统授予相应权限。默认直接打开 App 或 TUI 会连接本机系统服务，不会创建第二个客户端。
+
+## 本机控制接口
+
+已安装的新版 C 服务启动时建立本机流套接字。macOS 默认使用 `/private/var/fastp2p/control.sock`，其目录由 root 管理。Linux 默认使用 `/var/run/fastp2p-control.sock`。macOS 对系统管理员组开放，服务还按对端 UID 检查身份；Linux 对可选的 `fastp2p` 系统组开放，组不存在时只有服务所有者可访问。Windows 10/11 使用 WinSock AF_UNIX，在安装目录的 `control.sock` 上按文件 ACL 鉴权；可用本地 `FastP2P Operators` 组向指定用户授权。授予操作权限意味着允许该用户改变整台设备的网关和网络连接。
+
+接口只接受有界的 JSON 行，操作为 `status`、`watch`、`configure`、`connect`、`disconnect`。状态和错误响应均不返回凭据。Unix 配置是权限 0600 的文件，Windows 复用已有 DPAPI 配置读写。连接意图保存在配置旁的 `.ui-state` 文件。界面通过单个订阅接收状态；仅当有订阅者且网络实例正在运行时，服务最多每秒比较一次状态，发生变化才发送。不要把控制套接字转发到网络。
+
+## 验证
+
+```sh
+go test -race ./...                        # 从 macOS 运行桌面交互测试
+go test -tags nsgotui ./...                 # 表单与控制协议
+python3 ../scripts/test-installer.py       # 安装脚本，用替身程序，不联网也不需要 root
+python3 scripts/test_control.py --core /path/to/fastp2p --gateway /path/to/test-gateway
+python3 scripts/bench_build.py /tmp/new-build-results macos-arm64 linux-amd64
+python3 scripts/bench_idle.py --ui /path/to/ui --core /path/to/fastp2p --seconds 120
+```
+
+性能脚本使用独立目录，不清理用户的全局 Go 缓存。运行 TUI 占用测试时加入 `--tui`，测试已登录的空闲状态时加入 `--gateway /path/to/test-gateway`。本轮结果见[构建与运行测量](BENCHMARKS.md)。
