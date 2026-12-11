@@ -187,6 +187,13 @@ class Installer(unittest.TestCase):
         self.assertIn('fastp2p-gui-macos-arm64', p.stdout)  # Rosetta reports x86_64
         app = self.root / 'Applications/FastP2P.app/Contents/MacOS'
         self.assertTrue((app / 'fastp2p-ui').exists())
+        # umask 077 must not leak into the installed app: the user runs the tray.
+        for path in [self.root / 'Applications/FastP2P.app', *(self.root / 'Applications/FastP2P.app').rglob('*')]:
+            mode = path.stat().st_mode
+            self.assertEqual(mode & 0o044, 0o044, path)
+            if path.is_dir() or path.parent == app:
+                self.assertEqual(mode & 0o011, 0o011, path)
+        self.assertIn('已打开', p.stdout)
         log = self.read('log')
         self.assertIn('pkill -x fastp2p-ui', log)
         self.assertIn('core setup-service', log)

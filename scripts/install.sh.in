@@ -173,6 +173,9 @@ main() {
     as_root rm -rf "$app"
     as_root mkdir -p "$(dirname "$app")"
     as_root cp -R "$work/$top/FastP2P.app" "$app"
+    # umask 077 above keeps the download private; the installed app must be
+    # readable and runnable by the user, or the tray cannot start.
+    as_root chmod -R u=rwX,go=rX "$app"
     as_root chown -R 0:0 "$app" 2>/dev/null || true
     as_root "$app/Contents/MacOS/fastp2p" setup-service || fail '后台服务安装失败'
   else
@@ -212,7 +215,7 @@ main() {
     say '沿用已保存的服务器和 Token。'
   elif [ -n "$token" ]; then
     as_root "$cli" disconnect >/dev/null 2>&1 || true
-    printf '%s\n' "$token" | as_root "$cli" configure --server "$server" --token-stdin || fail '保存配置失败'
+    printf '%s\n' "$token" | as_root "$cli" configure --server "$server" --token-stdin >/dev/null || fail '保存配置失败'
     configured=1
   else
     as_root "$cli" disconnect >/dev/null 2>&1 || true
@@ -231,8 +234,11 @@ main() {
   say 'FastP2P 已安装。'
   if [ "$os" = macos ]; then
     # Opening the app on an unconfigured service shows its settings window.
-    as_user open "$app" >/dev/null 2>&1 || true
-    say '  托盘程序：          /Applications/FastP2P.app（已打开，在菜单栏）'
+    if as_user open "$app" >/dev/null 2>&1; then
+      say '  托盘程序：          /Applications/FastP2P.app（已打开，在菜单栏）'
+    else
+      say '  托盘程序：          /Applications/FastP2P.app（没能自动打开，请在「应用程序」里打开）'
+    fi
     [ "$configured" = 1 ] || say '  设置 Token 和服务器：点菜单栏图标，打开「设置」填写'
   else
     say '  打开终端界面：      fastp2p-tui'
