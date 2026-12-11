@@ -488,7 +488,7 @@ int fastp2p_service_purge(void) {
                          wcsspn(name + prefix, L"0123456789abcdef") == 64 &&
                          !wcscmp(name + prefix + 64, L".pem");
                 if (!ca && wcscmp(name, L"config.conf") && wcscmp(name, L"config.conf.previous") &&
-                    wcscmp(name, L"config.conf.identity"))
+                    wcscmp(name, L"config.conf.identity") && wcscmp(name, L"config.conf.owner"))
                     continue;
                 WCHAR victim[4096];
                 if (snprintf(joined, sizeof(joined), "%s/%ls", directory, entry.cFileName) >=

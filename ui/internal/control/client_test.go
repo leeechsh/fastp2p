@@ -129,3 +129,84 @@ func TestViewerFallback(t *testing.T) {
 	}
 	expect(c.Path, Request{Op: "connect"})
 }
+
+// The first desktop account claims an ownerless Windows service once, then
+// reconnects to the control socket the service has opened to it.
+func TestClaimOwnership(t *testing.T) {
+	dir := t.TempDir()
+	c := Client{Path: filepath.Join(dir, "c"), statusPath: filepath.Join(dir, "s")}
+	ops := make(chan string, 8)
+	serve := func(path string, reply func(Request) map[string]any) {
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		go func() {
+			for {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				var req Request
+				if json.NewDecoder(conn).Decode(&req) == nil {
+					ops <- filepath.Base(path) + ":" + req.Op
+					json.NewEncoder(conn).Encode(reply(req))
+				}
+				conn.Close()
+			}
+		}()
+	}
+	operator := func(Request) map[string]any {
+		return map[string]any{"ok": true, "status": Status{State: "online", Host: "private.invalid", Configured: true}}
+	}
+	serve(c.statusPath, func(req Request) map[string]any {
+		if req.Op == "claim" {
+			serve(c.Path, operator) // the service grants the owner access
+			return map[string]any{"ok": true}
+		}
+		return map[string]any{"ok": true, "status": Status{State: "online", ReadOnly: true, Claimable: true}}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	watch, stop := context.WithCancel(ctx)
+	var seen []Status
+	c.Watch(watch, func(s Status) {
+		seen = append(seen, s)
+		stop()
+	})
+	if len(seen) != 1 || seen[0].ReadOnly || !seen[0].Configured {
+		t.Fatalf("owner did not get control: %+v", seen)
+	}
+	for _, want := range []string{"s:watch", "s:claim", "c:watch"} {
+		if got := <-ops; got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+
+	// A refused claim is tried once; the account stays a viewer.
+	c = Client{Path: filepath.Join(dir, "c2"), statusPath: filepath.Join(dir, "s2")}
+	serve(c.statusPath, func(req Request) map[string]any {
+		if req.Op == "claim" {
+			return map[string]any{"ok": false, "error": "其他账户"}
+		}
+		return map[string]any{"ok": true, "status": Status{State: "online", ReadOnly: true, Claimable: true}}
+	})
+	watch, stop = context.WithCancel(ctx)
+	seen = nil
+	c.Watch(watch, func(s Status) {
+		seen = append(seen, s)
+		if len(seen) == 3 {
+			stop()
+		}
+	})
+	claims := 0
+	for len(ops) > 0 {
+		if <-ops == "s2:claim" {
+			claims++
+		}
+	}
+	if claims != 1 || !seen[0].ReadOnly {
+		t.Fatalf("claims=%d seen=%+v", claims, seen)
+	}
+}

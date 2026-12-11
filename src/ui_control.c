@@ -14,6 +14,7 @@
 #ifdef _WIN32
 #include <afunix.h>
 #include <aclapi.h>
+#include <sddl.h>
 #include <io.h>
 #define unlink _unlink
 #else
@@ -53,6 +54,13 @@ void fp_ui_login_result(int denied) {
 static HANDLE lock = INVALID_HANDLE_VALUE;
 static op_socket status_server = OP_INVALID_SOCKET;
 static char status_endpoint[108];
+/* Like Tailscale, the first desktop user to open FastPeer owns the service:
+ * that account may operate it without elevation. Others only view. */
+static char owner_path[4110];
+static PSID owner_sid;
+static int interactive_process(DWORD pid);
+static int (*interactive)(DWORD pid) = interactive_process;
+static const char *claim(session *s);
 #else
 static int lock = -1;
 static gid_t operator_group;
@@ -207,6 +215,10 @@ static void sample(fastp2p_client *c) {
     json_object_object_add(v, "peers", fp_ui_peers(c));
     /* Serialize the public view before adding any operator-only metadata. */
     json_object_object_add(v, "readOnly", json_object_new_boolean(1));
+#ifdef _WIN32
+    if (machine && status_server != OP_INVALID_SOCKET && !owner_sid)
+        json_object_object_add(v, "claimable", json_object_new_boolean(1));
+#endif
     if (failed || rejected)
         json_object_object_add(v, "error", json_object_new_string(
             rejected ? "网关拒绝登录，请联系管理员" : "客户端无法启动，请联系管理员"));
@@ -257,7 +269,12 @@ static void request(session *s, fastp2p_client *c) {
             queue(s, json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN));
             json_object_put(reply);
         }
-    } else if (s->read_only)
+    }
+#ifdef _WIN32
+    else if (!strcmp(cmd, "claim"))
+        err = claim(s);
+#endif
+    else if (s->read_only)
         err = "只读模式，当前账户不能修改连接或配置";
     else if (!strcmp(cmd, "configure"))
         err = c ? "请先断开连接，再修改配置" : configure(q);
@@ -298,7 +315,7 @@ static int windows_acl(const char *name, int view) {
         return -1;
     BYTE sid[3][SECURITY_MAX_SID_SIZE];
     WELL_KNOWN_SID_TYPE types[] = {WinLocalSystemSid, WinBuiltinAdministratorsSid, WinBuiltinUsersSid};
-    EXPLICIT_ACCESSW entries[3] = {0};
+    EXPLICIT_ACCESSW entries[4] = {0};
     int count = 3;
     for (int i = 0; i < 3; ++i) {
         DWORD size = sizeof(sid[i]);
@@ -324,6 +341,12 @@ static int windows_acl(const char *name, int view) {
         entries[i].Trustee.TrusteeForm = TRUSTEE_IS_SID;
         entries[i].Trustee.ptstrName = (LPWSTR)sid[i];
     }
+    if (!view && owner_sid) {
+        entries[count].grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+        entries[count].grfAccessMode = GRANT_ACCESS;
+        entries[count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entries[count++].Trustee.ptstrName = (LPWSTR)owner_sid;
+    }
     PACL acl = NULL;
     if (SetEntriesInAclW(count, entries, NULL, &acl) != ERROR_SUCCESS)
         return -1;
@@ -339,6 +362,100 @@ static int windows_acl(const char *name, int view) {
 }
 static int socket_acl(void) {
     return machine ? windows_acl(endpoint, 0) : 0;
+}
+/* The owner file holds one SID string. Only the service writes it, next to
+ * the profile, where only SYSTEM and administrators may write. */
+static void load_owner(void) {
+    if (owner_sid) {
+        LocalFree(owner_sid);
+        owner_sid = NULL;
+    }
+    char text[200] = {0};
+    FILE *f = fopen(owner_path, "rb");
+    if (!f)
+        return;
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r' || text[n - 1] == ' '))
+        text[--n] = 0;
+    PSID sid = NULL;
+    if (n && ConvertStringSidToSidA(text, &sid) && IsValidSid(sid))
+        owner_sid = sid;
+    else if (sid)
+        LocalFree(sid);
+}
+static int interactive_process(DWORD pid) {
+    DWORD session = 0, console = WTSGetActiveConsoleSessionId();
+    return console != 0xFFFFFFFF && console && ProcessIdToSessionId(pid, &session) && session == console;
+}
+/* Returns the account SID of the process at the other end, or NULL. */
+static PSID peer_sid(op_socket fd, DWORD *pid) {
+    DWORD bytes = 0;
+    ULONG id = 0;
+    if (WSAIoctl(fd, SIO_AF_UNIX_GETPEERPID, NULL, 0, &id, sizeof(id), &bytes, NULL, NULL) ||
+        bytes != sizeof(id) || !id)
+        return NULL;
+    *pid = id;
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id), token = NULL;
+    if (!process)
+        return NULL;
+    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    PSID copy = NULL;
+    if (OpenProcessToken(process, TOKEN_QUERY, &token) &&
+        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) {
+        PSID sid = ((TOKEN_USER *)buffer)->User.Sid;
+        DWORD length = GetLengthSid(sid);
+        if (IsValidSid(sid) && !IsWellKnownSid(sid, WinLocalSystemSid) &&
+            !IsWellKnownSid(sid, WinLocalServiceSid) && !IsWellKnownSid(sid, WinNetworkServiceSid) &&
+            (copy = LocalAlloc(LPTR, length)) && !CopySid(length, copy, sid)) {
+            LocalFree(copy);
+            copy = NULL;
+        }
+    }
+    if (token)
+        CloseHandle(token);
+    CloseHandle(process);
+    return copy;
+}
+static const char *claim(session *s) {
+    if (!machine || status_server == OP_INVALID_SOCKET)
+        return "不支持的本机命令";
+    DWORD pid = 0;
+    PSID sid = peer_sid(s->fd, &pid);
+    if (!sid)
+        return "无法确认当前账户";
+    const char *err = NULL;
+    LPSTR text = NULL;
+    if (owner_sid)
+        err = EqualSid(owner_sid, sid) ? NULL : "这台电脑已有其他账户管理 FastPeer，当前账户只能查看";
+    else if (!interactive(pid))
+        err = "只有在这台电脑本地桌面登录的账户可以成为管理者";
+    else if (!ConvertSidToStringSidA(sid, &text))
+        err = "无法记录管理者";
+    else {
+        char temp[sizeof(owner_path) + 4];
+        snprintf(temp, sizeof(temp), "%s.new", owner_path);
+        FILE *f = fopen(temp, "wb");
+        int ok = f && fputs(text, f) >= 0;
+        if (f && fclose(f))
+            ok = 0;
+        if (!ok || !MoveFileExA(temp, owner_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileA(temp);
+            err = "无法记录管理者";
+        } else {
+            owner_sid = sid;
+            sid = NULL;
+            if (windows_acl(endpoint, 0))
+                err = "无法更新本机控制接口的权限";
+            next_sample = 0;
+        }
+    }
+    if (text)
+        LocalFree(text);
+    if (sid)
+        LocalFree(sid);
+    return err;
 }
 static int open_status_socket(void) {
     /* Both paths are owned by the same service lock. Private --socket
@@ -467,6 +584,9 @@ int fp_ui_begin(const char *profile, const char *path, int system) {
     snprintf(intent_path, sizeof(intent_path), "%s.ui-state", profile);
     snprintf(lockpath, sizeof(lockpath), "%s.lock", path);
 #ifdef _WIN32
+    snprintf(owner_path, sizeof(owner_path), "%s.owner", profile);
+    if (machine)
+        load_owner();
     WCHAR w[256];
     if (!wide(lockpath, w, 256))
         return -1;
@@ -695,6 +815,10 @@ void fp_ui_close(void) {
         status_server = OP_INVALID_SOCKET;
         unlink(status_endpoint);
         status_endpoint[0] = 0;
+    }
+    if (owner_sid) {
+        LocalFree(owner_sid);
+        owner_sid = NULL;
     }
     CloseHandle(lock);
     lock = INVALID_HANDLE_VALUE;

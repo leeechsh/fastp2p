@@ -124,9 +124,11 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 | 本机接口 | 可连接的账户 | 后台允许的操作 |
 | --- | --- | --- |
 | `status.sock` | 本机 Users 组、管理员、SYSTEM | 仅限 `status` 和 `watch`。显示本机状态、节点名称、对端虚拟 IP 和链路类型，隐藏网关地址、端口和凭据配置情况 |
-| `control.sock` | SYSTEM、已提权的管理员、本机 `FastP2P Operators` 组 | 另可连接、断开、修改网关和设置 Token。已保存的 Token 不回传 |
+| `control.sock` | SYSTEM、已提权的管理员、本机 `FastP2P Operators` 组、本机所有者 | 另可连接、断开、修改网关和设置 Token。已保存的 Token 不回传 |
 
 两个接口都位于 `%ProgramFiles%\fastp2p`。Windows AF_UNIX 流连接需要套接字文件写权限，服务仅在状态套接字上授予 Users 读写权限。服务按接受连接的接口固定权限，即使请求里声称是管理员也无法通过状态接口写入。托盘优先尝试管理接口，连接失败时仅将状态查询和订阅转向只读接口。显式指定 `FASTP2P_UI_SOCKET` 的独立实例不回退到系统服务。
+
+和 Tailscale 一样，第一个在本机桌面打开托盘的账户成为所有者，以后无需 UAC 即可连接、断开和修改设置。安装后脚本会以当前用户打开托盘，所以通常是安装者。刚装好的服务没有所有者，状态接口的回复中带 `claimable`；托盘看到它时通过状态接口发一次 `claim`，服务用 `SIO_AF_UNIX_GETPEERPID` 取得对方进程，读取其令牌中的账户 SID，确认进程在本机控制台会话中，然后把 SID 写入 `%ProgramData%\fastp2p\config.conf.owner`（只有 SYSTEM 和管理员可写），并在 `control.sock` 的 ACL 中给该账户读写权限。远程桌面会话、系统服务和其他账户不能认领；已有所有者时其他账户只能查看。要更换所有者，由管理员删除该文件后重启服务，下一个打开托盘的桌面账户成为所有者。卸载时不保留配置则一并删除。
 
 临时修改配置时，退出普通托盘，右键以管理员身份运行 `fastpeer.exe`。长期授权时，仅将可信用户加入本机 `FastP2P Operators` 组。新建组后需要重启客户端服务，网络会短暂中断。新增成员需注销后重新登录。安装、更新和卸载系统服务仍要求管理员授权。
 
@@ -136,7 +138,7 @@ cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.
 
 已安装的新版 C 服务启动时建立本机流套接字。macOS 默认使用 `/private/var/fastp2p/control.sock`，其目录由 root 管理。Linux 默认使用 `/var/run/fastp2p-control.sock`。macOS 对系统管理员组开放，服务还按对端 UID 检查身份；Linux 系统服务在连接时获取内核提供的身份，根据操作分别授权。Windows 10/11 使用 WinSock AF_UNIX，按两个套接字的文件 ACL 和各自允许的命令鉴权；可用本地 `FastP2P Operators` 组向指定用户授权。授予操作权限意味着允许该用户改变整台设备的网关和网络连接。
 
-接口只接受有界的 JSON 行，操作为 `status`、`watch`、`configure`、`connect`、`disconnect`。状态和错误响应均不返回凭据。Unix 配置是权限 0600 的文件，Windows 复用已有 DPAPI 配置读写。连接意图保存在配置旁的 `.ui-state` 文件。界面通过单个订阅接收状态；仅当有订阅者且网络实例正在运行时，服务最多每秒比较一次状态，发生变化才发送。不要把控制套接字转发到网络。
+接口只接受有界的 JSON 行，操作为 `status`、`watch`、`configure`、`connect`、`disconnect`，Windows 状态接口另有 `claim`。状态和错误响应均不返回凭据。Unix 配置是权限 0600 的文件，Windows 复用已有 DPAPI 配置读写。连接意图保存在配置旁的 `.ui-state` 文件。界面通过单个订阅接收状态；仅当有订阅者且网络实例正在运行时，服务最多每秒比较一次状态，发生变化才发送。不要把控制套接字转发到网络。
 
 ## 验证
 

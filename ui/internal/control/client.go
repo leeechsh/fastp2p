@@ -21,7 +21,10 @@ type Status struct {
 	Port                     int
 	Configured, Wanted       bool
 	ReadOnly                 bool `json:"readOnly,omitempty"` // absent on older, operator-only services
-	Peers                    []Peer
+	// Claimable: a Windows service with no owner yet. The first desktop
+	// account to claim it may operate it from then on.
+	Claimable bool `json:"claimable,omitempty"`
+	Peers     []Peer
 }
 type Request struct {
 	Op    string `json:"op"`
@@ -113,6 +116,17 @@ func (c Client) stream(ctx context.Context, req Request, consume func(Status) bo
 	}
 	return errors.New("本机服务连接已关闭")
 }
+// claim asks a Windows service without an owner to make this account its
+// owner. It only goes to the status socket, the one every account can open.
+func (c Client) claim(ctx context.Context) error {
+	if c.statusPath == "" {
+		return errors.New("不支持")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return Client{Path: c.statusPath}.stream(ctx, Request{Op: "claim"}, func(Status) bool { return false })
+}
+
 func (c Client) Do(ctx context.Context, req Request) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -129,16 +143,30 @@ func (c Client) Get(ctx context.Context) (Status, error) {
 }
 func (c Client) Watch(ctx context.Context, update func(Status)) {
 	delay := time.Second
-	readOnly := false
+	readOnly, claimed := false, false
 	for ctx.Err() == nil {
+		reconnect := false
 		err := c.stream(ctx, Request{Op: "watch"}, func(s Status) bool {
 			delay = time.Second
 			readOnly = s.ReadOnly
+			// Like Tailscale: the first desktop account to open FastPeer
+			// becomes the owner, then reconnects with control rights. Try
+			// once per run; a refusal leaves this account a viewer.
+			if s.ReadOnly && s.Claimable && !claimed {
+				claimed = true
+				if c.claim(ctx) == nil {
+					reconnect = true
+					return false
+				}
+			}
 			update(s)
 			return true
 		})
 		if ctx.Err() != nil {
 			return
+		}
+		if reconnect {
+			continue
 		}
 		update(Status{State: "unavailable", Error: err.Error(), ReadOnly: readOnly})
 		select {
