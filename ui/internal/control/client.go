@@ -116,6 +116,7 @@ func (c Client) stream(ctx context.Context, req Request, consume func(Status) bo
 	}
 	return errors.New("本机服务连接已关闭")
 }
+
 // claim asks a Windows service without an owner to make this account its
 // owner. It only goes to the status socket, the one every account can open.
 func (c Client) claim(ctx context.Context) error {
