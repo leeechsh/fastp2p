@@ -176,6 +176,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-validation
+          # The artifact holds only build/windows, so its paths start below that folder.
+          path: build/windows
       - name: Windows client reports its version
         shell: pwsh
         run: |
