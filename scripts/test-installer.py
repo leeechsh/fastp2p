@@ -151,7 +151,8 @@ class Installer(unittest.TestCase):
         self.assertNotIn(self.token, self.read('sudo'))  # never a sudo argument
         self.assertTrue(self.tui())
         self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastpeer'), '/usr/local/fastp2p/fastpeer')
-        self.assertIn('-aG fastp2p alice', self.read('usermod'))
+        self.assertEqual(self.read('usermod'), '')
+        self.assertIn('查看状态无需 sudo', p.stdout)
 
     def test_upgrade_existing_linux_entry(self):
         legacy = self.root / 'usr/local/fastp2p/fastp2p-tui'

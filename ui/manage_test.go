@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,11 +19,18 @@ func fakeService(t *testing.T, state service.State, result error) chan service.A
 	actions := make(chan service.Action, 4)
 	oldInspect, oldRun := inspect, runService
 	t.Cleanup(func() { inspect, runService = oldInspect, oldRun })
-	inspect = func() service.State { return state }
+	var mu sync.Mutex
+	inspect = func() service.State {
+		mu.Lock()
+		defer mu.Unlock()
+		return state
+	}
 	runService = func(_ context.Context, a service.Action) error {
 		actions <- a
 		if result == nil && a == service.Install {
+			mu.Lock()
 			state.Installed = true
+			mu.Unlock()
 		}
 		return result
 	}
@@ -41,7 +49,12 @@ func TestInstallFromSettings(t *testing.T) {
 	if a := <-actions; a != service.Install {
 		t.Fatal("unexpected action")
 	}
-	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:后台服务已安装，可以连接") })
+	app.WaitUntil(3*time.Second, func() bool {
+		return app.Exists("text:无法连接本机控制接口") && app.Exists("text:未找到本机控制接口，请检查后台服务是否启动并支持本地控制")
+	})
+	if app.Exists("text:后台服务已安装，可以连接") {
+		t.Fatal("installer success obscured the control connection failure")
+	}
 	app.WaitUntil(time.Second, func() bool { return app.Exists("text:重新安装后台服务") })
 }
 

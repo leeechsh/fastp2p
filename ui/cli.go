@@ -75,6 +75,14 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int
 		if err != nil {
 			return fail(err)
 		}
+		// Do not even prompt for a secret when the caller is a viewer.
+		s, err := c.Get(ctx)
+		if err != nil {
+			return fail(err)
+		}
+		if s.ReadOnly {
+			return fail(errors.New(readOnlyNotice))
+		}
 		token, err := readToken(stdin, stderr, *fromStdin)
 		if err != nil {
 			return fail(err)
@@ -197,10 +205,12 @@ func waitFor(ctx context.Context, c control.Client, limit time.Duration, done fu
 
 func printStatus(w io.Writer, s control.Status) {
 	fmt.Fprintln(w, "状态："+stateText(s, inspect()))
-	if s.Host != "" {
+	if s.ReadOnly {
+		fmt.Fprintln(w, readOnlyNotice)
+	} else if s.Host != "" {
 		fmt.Fprintln(w, "网关："+net.JoinHostPort(s.Host, strconv.Itoa(s.Port)))
 	}
-	if s.State != "unavailable" && !s.Configured {
+	if !s.ReadOnly && s.State != "unavailable" && !s.Configured {
 		fmt.Fprintf(w, "配置：尚未设置服务器和 Token，运行 sudo %s configure --server 主机[:端口]\n", cliName())
 	}
 	if s.Error != "" {

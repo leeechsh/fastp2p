@@ -4,7 +4,7 @@
 
 ## 安装和管理后台服务
 
-创建虚拟网卡需要管理员权限，所以网络由系统服务以 root 或 LocalSystem 身份运行，界面以普通用户身份运行。只有安装、更新和卸载服务需要管理员验证，连接、断开和修改配置都不需要。
+创建虚拟网卡需要管理员权限，所以网络由系统服务以 root 或 LocalSystem 身份运行，界面以普通用户身份运行。安装、更新和卸载服务需要管理员验证。Linux 和 Windows 系统服务默认允许本机普通用户只读查看状态，连接、断开和修改配置需要操作员权限。
 
 | 操作 | 位置 | 说明 |
 | --- | --- | --- |
@@ -18,7 +18,7 @@
 - **Windows**：弹出 UAC 确认。核心程序 `fastp2p.exe` 与界面放在同一目录。
 - **Linux**：终端界面占用屏幕，无法转交给 sudo，所以界面显示要运行的命令，例如 `sudo './fastp2p' setup-service`。界面本身以 root 运行时直接执行。
 
-首次手动打开托盘、后台服务又未安装时，界面会打开设置窗口。安装后在设置窗口填写服务器和 Token 再连接。
+首次手动打开托盘、后台服务又未安装时，界面会打开设置窗口。安装后由有操作权限的用户在设置窗口填写服务器和 Token 再连接。
 
 `setup-service` 也可以直接在终端运行。它与 `--install <Token>` 不同：不连接网关，不校验 Token，只注册服务并创建空配置。服务启动后等待界面写入配置。
 
@@ -35,14 +35,14 @@ curl -fsSL 'https://connect.cslee.cc/linux/install' | bash -s -- --server vpn.ex
 脚本先下载并校验安装包，再询问 Token，最后用 sudo 一次完成安装：
 
 1. 检查能否创建虚拟网卡（`fastp2p --check-sdwan`）。
-2. macOS 退出正在运行的托盘，把 `FastPeer.app` 装到 `/Applications`。Linux 创建用户组 `fastp2p`，安装 `/usr/local/fastp2p/fastpeer` 和 `/usr/local/bin/fastpeer`，并把当前用户加入该组，重新登录后不用 sudo 就能操作界面。
+2. macOS 退出正在运行的托盘，把 `FastPeer.app` 装到 `/Applications`。Linux 创建用户组 `fastp2p`，安装 `/usr/local/fastp2p/fastpeer` 和 `/usr/local/bin/fastpeer`，已有组成员保留操作权限。脚本不会自动把安装者加入该组。
 3. 运行附带核心的 `setup-service`，安装或更新系统服务，保留已有配置和节点身份。
 4. 有 Token 时保存配置并连接。Token 通过标准输入传给服务，不出现在 sudo 的参数里。
 5. macOS 以当前用户打开托盘。
 
 重装或更新时，不带参数就沿用已保存的服务器和 Token。带 `--token` 会先断开再改配置，因为服务在连接状态下不接受修改。指定了另一个服务器但没给 Token 时，如果那个服务器以前存过 Token 就切换过去，否则保留原配置并恢复连接。解压出的程序要能执行，`/tmp` 以 noexec 挂载时脚本改用 `/var/tmp` 或家目录，也可以用 `TMPDIR` 指定。
 
-没有 Token 也能安装，之后在托盘的设置窗口或终端界面里填写，也可以用命令行。macOS 的命令是 `/Applications/FastPeer.app/Contents/MacOS/fastpeer`，Linux 是 `fastpeer`：
+没有 Token 也能安装，之后由有权限的用户在托盘设置、终端界面或命令行中填写。macOS 的命令是 `/Applications/FastPeer.app/Contents/MacOS/fastpeer`，Linux 是 `fastpeer`：
 
 ```sh
 sudo fastpeer configure --server vpn.example.com:27183   # 在终端输入 Token，不回显
@@ -66,7 +66,7 @@ python3 scripts/package.py --target macos-arm64 --ui fastpeer --core fastp2p --o
 
 ## 使用
 
-在「连接设置」输入主机和端口，例如 `vpn.example.com:27183`。IPv6 地址带方括号。Token 是 16 位十进制数字。点击「保存配置」后点击「连接」。更改配置前先断开。同一服务器留空 Token 会沿用已保存的凭据，更换主机或端口必须重新输入。内置网关使用自带的信任锚；其他网关默认使用系统 CA。已有配置中的私有 CA 可在同一地址使用，更换地址会清除原来的 CA 设置。
+有管理权限时，在「连接设置」输入主机和端口，例如 `vpn.example.com:27183`。IPv6 地址带方括号。Token 是 16 位十进制数字。点击「保存配置」后点击「连接」。更改配置前先断开。同一服务器留空 Token 会沿用已保存的凭据，更换主机或端口必须重新输入。内置网关使用自带的信任锚；其他网关默认使用系统 CA。已有配置中的私有 CA 可在同一地址使用，更换地址会清除原来的 CA 设置。
 
 「已登录网关」表示本机网关连接已就绪。「节点」显示本地组网配置、应用和隧道所知的对端；网关的全网设备清单不会下发给普通客户端。只有 C 核心确认隧道已就绪才显示直连或中继。没有已知的节点 IP 时只显示名称与链路状态。退出托盘或关闭终端不会断开网络。主动断开时关闭网络实例，保存选择，服务继续等待本机命令。
 
@@ -101,9 +101,40 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 
 用户级实例适合测试配置、登录及普通转发。创建 TUN 与修改系统路由仍需要系统授予相应权限。默认直接打开 App 或 TUI 会连接本机系统服务，不会创建第二个客户端。
 
+## Linux 只读和管理权限
+
+运行 `fastpeer` 打开 TUI，或用 `fastpeer status` 查询一次。旧安装保留的 `fastp2p-tui` 链接也可使用。
+
+| 身份 | 可用操作 |
+| --- | --- |
+| 本机普通用户 | 查看本机状态、节点名、对端名称、虚拟 IP 和链路类型。界面隐藏网关地址、Token 表单、连接开关和服务管理按钮 |
+| `fastp2p` 组成员 | 另可连接、断开、更换网关及设置 Token。已保存的 Token 不回传 |
+| root | 另可安装、更新、卸载后台服务 |
+
+临时管理可以使用 `sudo fastpeer`。需要长期授权时，由管理员将指定用户加入 `fastp2p` 组并让其重新登录。移除权限后须结束仍携带该组的旧登录会话。旧安装曾自动给安装者授权，升级保留这些成员。共享服务器上的所有本机用户都能看到上表的只读信息。
+
+系统服务的 Unix 套接字使用 `0666`，通过 `SO_PEERCRED` 和 `SO_PEERGROUPS` 读取连接进程的 UID、主组和补充组。无法核验身份时拒绝连接，无法读取补充组时仅 root 和主组匹配者能写。未找到操作组时只有 root 能写。普通用户仅可请求 `status` 和 `watch`，两者均返回 `readOnly: true`，省略网关主机、端口及凭据配置标识。独立的 `control --socket` 实例保持 `0600`。
+
+请同时升级后台与界面。旧版后台没有按命令鉴权，切勿手工放宽旧套接字权限。只更新后台时，旧版界面可能仍显示设置按钮，但只读用户的写入会被拒绝。
+
+## Windows 托盘权限
+
+新版 Windows 后台和托盘需要一起升级。普通用户打开托盘就能看到本机连接状态和节点，点击「查看状态…」可打开详情。托盘保留当前用户的登录自启和退出功能。查看状态不需要 UAC，也不需要加入操作员组。
+
+| 本机接口 | 可连接的账户 | 后台允许的操作 |
+| --- | --- | --- |
+| `status.sock` | 本机 Users 组、管理员、SYSTEM | 仅限 `status` 和 `watch`。显示本机状态、节点名称、对端虚拟 IP 和链路类型，隐藏网关地址、端口和凭据配置情况 |
+| `control.sock` | SYSTEM、已提权的管理员、本机 `FastP2P Operators` 组 | 另可连接、断开、修改网关和设置 Token。已保存的 Token 不回传 |
+
+两个接口都位于 `%ProgramFiles%\fastp2p`。Windows AF_UNIX 流连接需要套接字文件写权限，服务仅在状态套接字上授予 Users 读写权限。服务按接受连接的接口固定权限，即使请求里声称是管理员也无法通过状态接口写入。托盘优先尝试管理接口，连接失败时仅将状态查询和订阅转向只读接口。显式指定 `FASTP2P_UI_SOCKET` 的独立实例不回退到系统服务。
+
+临时修改配置时，退出普通托盘，右键以管理员身份运行 `fastpeer.exe`。长期授权时，仅将可信用户加入本机 `FastP2P Operators` 组。新建组后需要重启客户端服务，网络会短暂中断。新增成员需注销后重新登录。安装、更新和卸载系统服务仍要求管理员授权。
+
+cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.sock`，也不要放宽安装目录或配置文件权限。仅升级网关下发的核心不会替换旧托盘。
+
 ## 本机控制接口
 
-已安装的新版 C 服务启动时建立本机流套接字。macOS 默认使用 `/private/var/fastp2p/control.sock`，其目录由 root 管理。Linux 默认使用 `/var/run/fastp2p-control.sock`。macOS 对系统管理员组开放，服务还按对端 UID 检查身份；Linux 对可选的 `fastp2p` 系统组开放，组不存在时只有服务所有者可访问。Windows 10/11 使用 WinSock AF_UNIX，在安装目录的 `control.sock` 上按文件 ACL 鉴权；可用本地 `FastP2P Operators` 组向指定用户授权。授予操作权限意味着允许该用户改变整台设备的网关和网络连接。
+已安装的新版 C 服务启动时建立本机流套接字。macOS 默认使用 `/private/var/fastp2p/control.sock`，其目录由 root 管理。Linux 默认使用 `/var/run/fastp2p-control.sock`。macOS 对系统管理员组开放，服务还按对端 UID 检查身份；Linux 系统服务在连接时获取内核提供的身份，根据操作分别授权。Windows 10/11 使用 WinSock AF_UNIX，按两个套接字的文件 ACL 和各自允许的命令鉴权；可用本地 `FastP2P Operators` 组向指定用户授权。授予操作权限意味着允许该用户改变整台设备的网关和网络连接。
 
 接口只接受有界的 JSON 行，操作为 `status`、`watch`、`configure`、`connect`、`disconnect`。状态和错误响应均不返回凭据。Unix 配置是权限 0600 的文件，Windows 复用已有 DPAPI 配置读写。连接意图保存在配置旁的 `.ui-state` 文件。界面通过单个订阅接收状态；仅当有订阅者且网络实例正在运行时，服务最多每秒比较一次状态，发生变化才发送。不要把控制套接字转发到网络。
 
@@ -112,6 +143,10 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 ```sh
 go test -race ./...                        # 从 macOS 运行桌面交互测试
 go test -tags nsgotui ./...                 # 表单与控制协议
+# Linux 上以普通用户运行已构建的 CTest 套件，覆盖系统控制接口权限
+ctest --test-dir /path/to/build -R '^(control-access|local-control)$' --output-on-failure
+# Windows 管理员终端，使用临时目录和内存配置，不安装服务
+ctest --test-dir build/windows -R '^control-windows$' --output-on-failure
 python3 ../scripts/test-installer.py       # 安装脚本，用替身程序，不联网也不需要 root
 python3 scripts/test_control.py --core /path/to/fastp2p --gateway /path/to/test-gateway
 python3 scripts/bench_build.py /tmp/new-build-results macos-arm64 linux-amd64

@@ -150,6 +150,8 @@ jobs:
         run: |
           python3 ui/scripts/windows-version.py
           (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags nsgo_release -trimpath -ldflags=-H=windowsgui -o "$PWD/../build/windows/fastpeer.exe" .)
+          (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o ../build/windows/test-tray.exe .)
+          (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o ../build/windows/test-tray-control.exe ./internal/control)
           python3 ui/scripts/package.py --target windows-x86_64 --ui build/windows/fastpeer.exe --core build/windows/fastp2p.exe --out dist
       - uses: actions/upload-artifact@v4
         with:
@@ -178,6 +180,15 @@ jobs:
           name: windows-validation
           # The artifact holds only build/windows, so its paths start below that folder.
           path: build/windows
+      - name: Verify Windows local status and operator isolation
+        shell: pwsh
+        run: |
+          & build/windows/test-control-windows.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build/windows/test-tray-control.exe -test.v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build/windows/test-tray.exe -test.v -test.run '^(TestViewerMenu|TestFormActions)$'
+          exit $LASTEXITCODE
       - name: Windows client reports its version
         shell: pwsh
         run: |

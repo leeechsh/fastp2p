@@ -95,4 +95,24 @@ func TestFormActions(t *testing.T) {
 	app.WaitUntil(time.Second, func() bool { return app.Exists("text:操作已提交") })
 	app.Press("id:toggle")
 	take("disconnect")
+
+	// A reconnected daemon can grant less access. Never leave the old
+	// credential fields, service actions or connect button mounted.
+	mu.Lock()
+	err = json.NewEncoder(subscriber).Encode(map[string]any{"ok": true, "status": control.Status{
+		State: "online", ReadOnly: true, Node: "viewer-node",
+		Peers: []control.Peer{{Name: "visible-peer", Link: "relay"}},
+	}})
+	mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.WaitUntil(time.Second, func() bool {
+		return app.Exists("text:"+readOnlyNotice) && app.Exists("text:visible-peer  ·  中继")
+	})
+	for _, id := range []string{"server", "token", "save", "toggle", "service", "uninstall"} {
+		if app.Exists("id:" + id) {
+			t.Fatalf("read-only form exposes %s", id)
+		}
+	}
 }

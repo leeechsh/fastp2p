@@ -59,7 +59,11 @@ func trayApp(cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	m := newModel(cx)
 	settings := func() {
-		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "FastPeer · 连接设置", Key: "settings", Width: 430, Height: 640}, func(s *core.Scope) core.Node { return screen(s, m) })
+		title := "FastPeer · 连接设置"
+		if m.state.Get().ReadOnly {
+			title = "FastPeer · 连接状态"
+		}
+		desktop.OpenWindow(cx, desktop.WindowOptions{Title: title, Key: "settings", Width: 430, Height: 640}, func(s *core.Scope) core.Node { return screen(s, m) })
 	}
 	login := core.NewSignal(cx, false)
 	desktop.LaunchAtLogin(cx, func(on bool) { cx.Post(func() { login.Set(on) }) })
@@ -79,30 +83,39 @@ func trayApp(cx *core.Scope) {
 		if text := message(m); text != "" {
 			rows = append(rows, desktop.MenuItem{Label: text, Disabled: true})
 		}
-		install := func() { m.manage(service.Install) }
-		if v.Checked && !v.Installed {
-			rows = append(rows, desktop.MenuItem{Label: "安装后台服务…", Disabled: busy, OnSelect: install})
-		} else {
-			lbl, op := action(s)
-			rows = append(rows, desktop.MenuItem{Label: lbl, Disabled: busy || !s.Configured, OnSelect: func() { m.send(cx, control.Request{Op: op}, nil) }})
-			if v.Outdated {
-				rows = append(rows, desktop.MenuItem{Label: "更新后台服务…", Disabled: busy, OnSelect: install})
-			}
-		}
 		var peers []desktop.MenuItem
 		for _, p := range s.Peers {
 			peers = append(peers, desktop.MenuItem{Label: linkText(p), Disabled: true})
 		}
-		manage := []desktop.MenuItem{
-			{Label: installLabel(v) + "…", Disabled: busy, OnSelect: install},
-			{Label: "卸载，保留配置…", Disabled: busy || !v.Installed, OnSelect: func() { m.manage(service.Uninstall) }},
-			{Label: "卸载并删除配置…", Disabled: busy || !v.Installed, OnSelect: func() { purge(cx, m) }},
+		nodes := desktop.MenuItem{Label: "节点", Items: peers, Disabled: len(peers) == 0}
+		if s.ReadOnly {
+			rows = append(rows,
+				desktop.MenuItem{Label: "只读模式", Disabled: true},
+				nodes,
+				desktop.MenuItem{Label: "查看状态…", OnSelect: settings},
+				desktop.MenuItem{Separator: true})
+		} else if runtime.GOOS != "windows" || s.State != "loading" || (v.Checked && !v.Installed) {
+			install := func() { m.manage(service.Install) }
+			if v.Checked && !v.Installed {
+				rows = append(rows, desktop.MenuItem{Label: "安装后台服务…", Disabled: busy, OnSelect: install})
+			} else if canEdit(s) {
+				lbl, op := action(s)
+				rows = append(rows, desktop.MenuItem{Label: lbl, Disabled: busy || !s.Configured, OnSelect: func() { m.send(cx, control.Request{Op: op}, nil) }})
+				if v.Outdated {
+					rows = append(rows, desktop.MenuItem{Label: "更新后台服务…", Disabled: busy, OnSelect: install})
+				}
+			}
+			manage := []desktop.MenuItem{
+				{Label: installLabel(v) + "…", Disabled: busy, OnSelect: install},
+				{Label: "卸载，保留配置…", Disabled: busy || !v.Installed, OnSelect: func() { m.manage(service.Uninstall) }},
+				{Label: "卸载并删除配置…", Disabled: busy || !v.Installed, OnSelect: func() { purge(cx, m) }},
+			}
+			rows = append(rows, nodes,
+				desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
+				desktop.MenuItem{Separator: true},
+				desktop.MenuItem{Label: "后台服务", Items: manage})
 		}
 		return append(rows,
-			desktop.MenuItem{Label: "节点", Items: peers, Disabled: len(peers) == 0},
-			desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
-			desktop.MenuItem{Separator: true},
-			desktop.MenuItem{Label: "后台服务", Items: manage},
 			desktop.MenuItem{Label: "登录时打开 FastPeer", Checkable: true, Checked: login.Get(), OnSelect: func() {
 				on := !login.Get()
 				desktop.SetLaunchAtLogin(cx, on)

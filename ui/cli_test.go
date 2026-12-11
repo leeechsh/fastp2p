@@ -15,7 +15,7 @@ import (
 )
 
 // fakeControl answers like the C service: configure saves, connect goes online.
-func fakeControl(t *testing.T) *[]control.Request {
+func fakeControl(t *testing.T, readOnly bool) *[]control.Request {
 	t.Helper()
 	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
 	if err != nil {
@@ -28,7 +28,7 @@ func fakeControl(t *testing.T) *[]control.Request {
 	inspect = func() service.State { return service.State{Checked: true, Installed: true} }
 	var mu sync.Mutex
 	var got []control.Request
-	state := control.Status{State: "stopped"}
+	state := control.Status{State: "stopped", ReadOnly: readOnly}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -72,13 +72,16 @@ func run(t *testing.T, input string, args ...string) (int, string, string) {
 }
 
 func TestCLI(t *testing.T) {
-	got := fakeControl(t)
+	got := fakeControl(t, false)
 	token := "4" + strings.Repeat("2", 15)
 	code, out, errs := run(t, token+"\n", "configure", "--server", "gw.example.test", "--token-stdin")
 	if code != 0 || !strings.Contains(out, "gw.example.test:27183") || strings.Contains(out+errs, token) {
 		t.Fatalf("%d %q %q", code, out, errs)
 	}
-	if r := (*got)[0]; r.Op != "configure" || r.Host != "gw.example.test" || r.Port != 27183 || r.Token != token {
+	if len(*got) != 2 || (*got)[0].Op != "status" {
+		t.Fatal("missing permission check")
+	}
+	if r := (*got)[1]; r.Op != "configure" || r.Host != "gw.example.test" || r.Port != 27183 || r.Token != token {
 		t.Fatalf("%+v", r)
 	}
 	if code, _, errs = run(t, "123\n", "configure", "--server", "gw.example.test", "--token-stdin"); code == 0 || !strings.Contains(errs, "16 位") {
@@ -130,5 +133,22 @@ func TestFastPeerVersionWithoutBackend(t *testing.T) {
 	code, out, errs := run(t, "", "--version")
 	if code != 0 || out != productLabel+"\n" || !strings.HasPrefix(out, "FastPeer ") || errs != "" {
 		t.Fatalf("version = %d %q %q", code, out, errs)
+	}
+}
+
+func TestReadOnlyCLI(t *testing.T) {
+	got := fakeControl(t, true)
+	code, out, _ := run(t, "", "status")
+	if code != 0 || !strings.Contains(out, readOnlyNotice) || strings.Contains(out, "Token") {
+		t.Fatal("missing read-only status or misleading setup prompt")
+	}
+	var stdout, stderr bytes.Buffer
+	secret := strings.NewReader("must not be consumed")
+	_, code = runCLI([]string{"configure", "--server", "invalid.example", "--token-stdin"}, secret, &stdout, &stderr)
+	if code == 0 || !strings.Contains(stderr.String(), readOnlyNotice) || int64(secret.Len()) != secret.Size() {
+		t.Fatal("read-only configure should fail before requesting a secret")
+	}
+	if len(*got) != 2 || (*got)[1].Op != "status" {
+		t.Fatal("unexpected write request")
 	}
 }

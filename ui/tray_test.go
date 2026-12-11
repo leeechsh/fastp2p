@@ -3,6 +3,10 @@
 package main
 
 import (
+	"bufio"
+	"net"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -18,8 +22,10 @@ func TestTrayOffersInstallAndOpensSettings(t *testing.T) {
 	app := nsgotest.StartApp(t, trayApp, desktopEnv)
 	app.WaitUntil(3*time.Second, func() bool { return len(app.Surfaces()) > 0 })
 	settings := app.Surface("index:0")
-	settings.Find("id:server")
-	settings.Find("id:service")
+	if runtime.GOOS == "darwin" {
+		settings.Find("id:server")
+	}
+	app.WaitUntil(3*time.Second, func() bool { return settings.Exists("id:service") })
 	app.ClickTray("index:0", core.MouseButtonRight)
 	app.ChoosePopup("安装后台服务…")
 	if a := <-actions; a != service.Install {
@@ -30,7 +36,16 @@ func TestTrayOffersInstallAndOpensSettings(t *testing.T) {
 func TestTrayPurgeAsksFirst(t *testing.T) {
 	actions := fakeService(t, service.State{Checked: true, Installed: true}, nil)
 	app := nsgotest.StartApp(t, trayApp, desktopEnv)
-	app.ClickTray("index:0", core.MouseButtonRight)
+	app.WaitUntil(3*time.Second, func() bool {
+		app.ClickTray("index:0", core.MouseButtonRight)
+		for _, row := range app.PopupMenu {
+			if row.Label == "后台服务" {
+				return true
+			}
+		}
+		app.ClosePopup()
+		return false
+	})
 	app.ChoosePopup("后台服务", "卸载并删除配置…")
 	if len(app.Alerts()) != 1 {
 		t.Fatal("no confirmation")
@@ -44,5 +59,69 @@ func TestTrayPurgeAsksFirst(t *testing.T) {
 	app.Answer(1)
 	if a := <-actions; a != service.Purge {
 		t.Fatal("unexpected action")
+	}
+}
+
+func TestViewerMenu(t *testing.T) {
+	actions := fakeService(t, service.State{Checked: true, Installed: true, Outdated: true}, nil)
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv("FASTP2P_UI_SOCKET", ln.Addr().String())
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(4 * time.Second))
+		if !bufio.NewScanner(c).Scan() {
+			return
+		}
+		c.Write([]byte(`{"ok":true,"status":{"state":"online","node":"viewer","readOnly":true,"peers":[{"name":"peer","link":"direct"}]}}` + "\n"))
+		<-stop
+	}()
+	app := nsgotest.StartApp(t, trayApp, desktopEnv)
+	app.WaitUntil(3*time.Second, func() bool {
+		app.ClickTray("index:0", core.MouseButtonRight)
+		for _, row := range app.PopupMenu {
+			if row.Label == "只读模式" {
+				return true
+			}
+		}
+		app.ClosePopup()
+		return false
+	})
+	found := false
+	for _, row := range app.PopupMenu {
+		switch row.Label {
+		case "节点":
+			found = len(row.Items) == 1 && row.Items[0].Label == "peer  ·  直连"
+		case "查看状态…", "登录时打开 FastPeer", "退出托盘":
+		default:
+			if !row.Disabled && !row.Separator {
+				t.Fatalf("unexpected viewer action %q", row.Label)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing peer")
+	}
+	app.ChoosePopup("查看状态…")
+	app.WaitUntil(3*time.Second, func() bool { return len(app.Surfaces()) > 0 })
+	view := app.Surface("index:0")
+	view.Find("text:" + readOnlyNotice)
+	view.Find("text:peer  ·  直连")
+	for _, id := range []string{"server", "token", "toggle", "save", "service", "uninstall"} {
+		if view.Exists("id:" + id) {
+			t.Fatalf("viewer can access %s", id)
+		}
+	}
+	if len(actions) != 0 {
+		t.Fatal("viewer triggered service management")
 	}
 }

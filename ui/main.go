@@ -8,6 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"net"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 )
@@ -46,21 +47,23 @@ var (
 
 // refresh inspects the installation off the interface thread: it reads files.
 func (m *model) refresh() {
+	check := inspect
 	go func() {
-		s := inspect()
+		s := check()
 		m.owner.Post(func() { m.svc.Set(s) })
 	}()
 }
 
 var serviceDone = map[service.Action]string{
-	service.Install:   "后台服务已安装，可以连接",
+	// The watch, not a successful installer exit, determines availability.
+	service.Install:   "",
 	service.Uninstall: "后台服务已卸载，配置和节点身份已保留",
 	service.Purge:     "后台服务、配置和节点身份已删除",
 }
 
 // manage asks the system for administrator rights; only these actions need them.
 func (m *model) manage(a service.Action) {
-	if m.busy.Get() {
+	if m.busy.Get() || m.state.Get().ReadOnly {
 		return
 	}
 	if a != service.Install && !m.svc.Get().Installed {
@@ -70,9 +73,10 @@ func (m *model) manage(a service.Action) {
 	m.busy.Set(true)
 	m.notice.Set("正在等待管理员授权…")
 	ctx := m.owner.Context()
+	run, check := runService, inspect
 	go func() {
-		err := runService(ctx, a)
-		s := inspect()
+		err := run(ctx, a)
+		s := check()
 		m.owner.Post(func() {
 			m.busy.Set(false)
 			m.svc.Set(s)
@@ -108,11 +112,11 @@ func serviceText(v service.State, s control.Status) string {
 	case !v.Checked:
 		return "正在检查后台服务"
 	case !v.Installed:
-		return "后台服务未安装。创建虚拟网卡需要管理员权限，安装时系统会要求验证一次，之后连接和断开不再需要。"
+		return "后台服务未安装。安装服务和创建虚拟网卡需要管理员权限。"
 	case v.Outdated:
 		return "后台服务与本程序附带的版本不同，可以更新。"
 	case s.State == "unavailable":
-		return "后台服务已安装，但暂时连不上：可能正在启动，或当前账户没有操作权限。"
+		return "后台服务已注册，正在重试本机控制连接。"
 	}
 	return "后台服务已安装"
 }
@@ -126,7 +130,7 @@ func installLabel(v service.State) string {
 	return "重新安装后台服务"
 }
 func (m *model) send(cx *core.Scope, r control.Request, done func()) {
-	if m.busy.Get() {
+	if m.busy.Get() || !canEdit(m.state.Get()) {
 		return
 	}
 	m.busy.Set(true)
@@ -151,7 +155,7 @@ func stateText(s control.Status, v service.State) string {
 	if s.State == "unavailable" && v.Checked && !v.Installed {
 		return "后台服务未安装"
 	}
-	label := map[string]string{"loading": "正在读取服务状态", "unavailable": "本机服务不可用", "stopped": "已断开", "connecting": "正在连接网关", "online": "已登录网关", "reconnecting": "正在重新连接", "failed": "连接失败"}[s.State]
+	label := map[string]string{"loading": "正在读取服务状态", "unavailable": "无法连接本机控制接口", "stopped": "已断开", "connecting": "正在连接网关", "online": "已登录网关", "reconnecting": "正在重新连接", "failed": "连接失败"}[s.State]
 	if s.Node != "" {
 		label += " · " + s.Node
 	}
@@ -170,7 +174,22 @@ func action(s control.Status) (string, string) {
 func button(id string, label func() string, fn func()) core.Node {
 	return core.View{TestID: id, Role: core.RoleButton, LabelFunc: label, Class: "px-3 py-1 rounded bg-blue-700", OnPress: func(core.PressEvent) { fn() }, Children: []core.Node{core.Text{ContentFunc: label, Class: "text-white"}}}
 }
-func screen(cx *core.Scope, m *model) core.Node {
+
+var readOnlyNotice = func() string {
+	if runtime.GOOS == "windows" {
+		return "只读模式 · 修改连接和配置需要管理员权限或加入 FastP2P Operators 组"
+	}
+	return "只读模式 · 修改连接和配置需要 root 或 fastp2p 组权限"
+}()
+
+func canEdit(s control.Status) bool {
+	// Only macOS has an operator-only endpoint and accepts input before installation.
+	return !s.ReadOnly && (runtime.GOOS == "darwin" || (s.State != "" && s.State != "loading" && s.State != "unavailable"))
+}
+
+// Scope the input values to this branch. Losing access or reconnecting
+// unmounts the form and discards any unsaved credentials.
+func settings(cx *core.Scope, m *model) core.Node {
 	addr := core.NewSignal(cx, "")
 	key := core.NewSignal(cx, "")
 	edited := false
@@ -195,11 +214,8 @@ func screen(cx *core.Scope, m *model) core.Node {
 		m.send(cx, control.Request{Op: "configure", Host: h, Port: n, Token: k}, func() { key.Set(""); edited = false })
 	}
 	toggle := func() { _, op := action(m.state.Get()); m.send(cx, control.Request{Op: op}, nil) }
-	cx.OnKeyWith("mod+q", core.KeyOptions{When: core.KeyAlways}, cx.Quit)
 	field := "h-9 px-2 rounded border border-neutral-400 text-neutral-900 bg-white"
-	return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "p-4 gap-2", Children: []core.Node{
-		core.Text{Content: productLabel, Class: "text-xl font-semibold"},
-		core.Text{ContentFunc: func() string { return stateText(m.state.Get(), m.svc.Get()) }},
+	return core.View{Class: "gap-2", Children: []core.Node{
 		core.Text{Content: "服务器地址（主机:端口）"},
 		core.Input{TestID: "server", Value: addr.Get, OnChange: func(v string) { edited = true; addr.Set(v) }, Placeholder: "vpn.example.com:27183", Class: field, MaxLength: 258},
 		core.Text{ContentFunc: func() string {
@@ -210,6 +226,24 @@ func screen(cx *core.Scope, m *model) core.Node {
 		}},
 		core.Input{TestID: "token", Value: key.Get, Masked: true, NoAutoCorrect: true, MaxLength: 16, OnChange: key.Set, Class: field},
 		core.View{Class: "flex-row gap-2", Children: []core.Node{button("save", func() string { return "保存配置" }, save), button("toggle", func() string { v, _ := action(m.state.Get()); return v }, toggle)}},
+	}}
+}
+
+func screen(cx *core.Scope, m *model) core.Node {
+	cx.OnKeyWith("mod+q", core.KeyOptions{When: core.KeyAlways}, cx.Quit)
+	return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "p-4 gap-2", Children: []core.Node{
+		core.Text{Content: productLabel, Class: "text-xl font-semibold"},
+		core.Text{ContentFunc: func() string { return stateText(m.state.Get(), m.svc.Get()) }},
+		core.Show{When: func() bool { return canEdit(m.state.Get()) },
+			Then: func(scope *core.Scope) core.Node { return settings(scope, m) },
+			Else: func(*core.Scope) core.Node {
+				return core.Text{ContentFunc: func() string {
+					if m.state.Get().ReadOnly {
+						return readOnlyNotice
+					}
+					return ""
+				}}
+			}},
 		core.Text{ContentFunc: func() string { return message(m) }},
 		core.Text{Content: "本机可见的对端", Class: "font-semibold"},
 		core.Text{ContentFunc: func() string {
@@ -230,9 +264,16 @@ func screen(cx *core.Scope, m *model) core.Node {
 			return "后台服务"
 		}, Class: "font-semibold"},
 		core.Text{ContentFunc: func() string { return serviceText(m.svc.Get(), m.state.Get()) }},
-		core.View{Class: "flex-row gap-2", Children: []core.Node{
-			button("service", func() string { return installLabel(m.svc.Get()) }, func() { m.manage(service.Install) }),
-			button("uninstall", func() string { return "卸载后台服务" }, func() { m.manage(service.Uninstall) })}},
-		core.Text{Content: "卸载会保留配置和节点身份，重新安装后可直接连接。"},
+		core.Show{When: func() bool {
+			return !m.state.Get().ReadOnly && (runtime.GOOS == "darwin" || m.state.Get().State != "loading")
+		},
+			Then: func(*core.Scope) core.Node {
+				return core.View{Class: "gap-2", Children: []core.Node{
+					core.View{Class: "flex-row gap-2", Children: []core.Node{
+						button("service", func() string { return installLabel(m.svc.Get()) }, func() { m.manage(service.Install) }),
+						button("uninstall", func() string { return "卸载后台服务" }, func() { m.manage(service.Uninstall) })}},
+					core.Text{Content: "卸载会保留配置和节点身份，重新安装后可直接连接。"},
+				}}
+			}},
 		core.Text{Content: "退出界面不会断开连接。终端用 Tab 切换，Enter 确认，Ctrl+Q 退出。"}}}}}
 }

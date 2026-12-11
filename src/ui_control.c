@@ -34,14 +34,15 @@ typedef struct {
     size_t used;
     char *output;
     size_t offset, length;
-    int watch;
+    int watch, read_only;
     uint64_t sent, deadline;
 } session;
 static session slots[SLOTS];
 static op_socket server = OP_INVALID_SOCKET;
 static char endpoint[108], profile_path[4096], intent_path[4108], host[256];
 static int port, configured, wanted, failed, machine;
-static char *snapshot;
+/* Never share a serialized reply across access levels. */
+static char *snapshot[2];
 static uint64_t generation, next_sample, next_poll;
 static int previously_running, rejected;
 void fp_ui_login_result(int denied) {
@@ -50,6 +51,8 @@ void fp_ui_login_result(int denied) {
 }
 #ifdef _WIN32
 static HANDLE lock = INVALID_HANDLE_VALUE;
+static op_socket status_server = OP_INVALID_SOCKET;
+static char status_endpoint[108];
 #else
 static int lock = -1;
 static gid_t operator_group;
@@ -198,26 +201,35 @@ static void sample(fastp2p_client *c) {
                         : wanted ? "connecting"
                                  : "stopped";
     json_object_object_add(v, "state", json_object_new_string(state));
-    json_object_object_add(v, "host", json_object_new_string(host));
-    json_object_object_add(v, "port", json_object_new_int(port));
-    json_object_object_add(v, "configured", json_object_new_boolean(configured));
     json_object_object_add(v, "wanted", json_object_new_boolean(wanted));
     if (c)
         json_object_object_add(v, "node", json_object_new_string(fastp2p_client_node(c)));
+    json_object_object_add(v, "peers", fp_ui_peers(c));
+    /* Serialize the public view before adding any operator-only metadata. */
+    json_object_object_add(v, "readOnly", json_object_new_boolean(1));
+    if (failed || rejected)
+        json_object_object_add(v, "error", json_object_new_string(
+            rejected ? "网关拒绝登录，请联系管理员" : "客户端无法启动，请联系管理员"));
+    char *view = strdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+    json_object_object_add(v, "readOnly", json_object_new_boolean(0));
+    json_object_object_add(v, "host", json_object_new_string(host));
+    json_object_object_add(v, "port", json_object_new_int(port));
+    json_object_object_add(v, "configured", json_object_new_boolean(configured));
     if (failed || rejected)
         json_object_object_add(
             v, "error",
             json_object_new_string(rejected ? "网关拒绝登录，请检查 Token 和服务器地址"
                                             : "客户端无法启动，请检查配置和服务日志"));
-    json_object_object_add(v, "peers", fp_ui_peers(c));
-    const char *line = json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN);
-    if (!snapshot || strcmp(snapshot, line)) {
-        char *copy = strdup(line);
-        if (copy) {
-            free(snapshot);
-            snapshot = copy;
-            ++generation;
-        }
+    char *full = strdup(json_object_to_json_string_ext(o, JSON_C_TO_STRING_PLAIN));
+    if (full && view && (!snapshot[0] || strcmp(snapshot[0], full))) {
+        free(snapshot[0]);
+        free(snapshot[1]);
+        snapshot[0] = full;
+        snapshot[1] = view;
+        ++generation;
+    } else {
+        free(full);
+        free(view);
     }
     json_object_put(o);
 }
@@ -235,7 +247,8 @@ static void request(session *s, fastp2p_client *c) {
         next_sample = 0;
     } else if (!strcmp(cmd, "status")) {
         sample(c);
-        json_object *reply = snapshot ? json_tokener_parse(snapshot) : NULL;
+        const char *line = snapshot[s->read_only];
+        json_object *reply = line ? json_tokener_parse(line) : NULL;
         if (reply) {
             int count = 0;
             for (int i = 0; i < SLOTS; i++)
@@ -244,7 +257,9 @@ static void request(session *s, fastp2p_client *c) {
             queue(s, json_object_to_json_string_ext(reply, JSON_C_TO_STRING_PLAIN));
             json_object_put(reply);
         }
-    } else if (!strcmp(cmd, "configure"))
+    } else if (s->read_only)
+        err = "只读模式，当前账户不能修改连接或配置";
+    else if (!strcmp(cmd, "configure"))
         err = c ? "请先断开连接，再修改配置" : configure(q);
     else if (!strcmp(cmd, "disconnect")) {
         if (intent(0))
@@ -274,45 +289,85 @@ static void request(session *s, fastp2p_client *c) {
 static int wide(const char *s, WCHAR *w, int n) {
     return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, n) > 0;
 }
+/* AF_UNIX requires write access even to query status. Never inherit a grant
+ * from the directory on the management socket. Bind first, then set the
+ * socket's own DACL before listen; do not follow the NTFS reparse point. */
+static int windows_acl(const char *name, int view) {
+    WCHAR path[256];
+    if (!wide(name, path, 256))
+        return -1;
+    BYTE sid[3][SECURITY_MAX_SID_SIZE];
+    WELL_KNOWN_SID_TYPE types[] = {WinLocalSystemSid, WinBuiltinAdministratorsSid, WinBuiltinUsersSid};
+    EXPLICIT_ACCESSW entries[3] = {0};
+    int count = 3;
+    for (int i = 0; i < 3; ++i) {
+        DWORD size = sizeof(sid[i]);
+        if (i == 2 && !view) {
+            WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1], group[128], domain[256];
+            DWORD len = MAX_COMPUTERNAME_LENGTH + 1, ds = 256;
+            SID_NAME_USE use;
+            if (!GetComputerNameW(computer, &len))
+                return -1;
+            swprintf(group, 128, L"%ls\\FastP2P Operators", computer);
+            if (!LookupAccountNameW(NULL, group, sid[i], &size, domain, &ds, &use)) {
+                if (GetLastError() != ERROR_NONE_MAPPED)
+                    return -1;
+                count = 2; /* Optional local group does not exist. */
+                break;
+            }
+            if (use != SidTypeAlias)
+                return -1;
+        } else if (!CreateWellKnownSid(types[i], NULL, sid[i], &size))
+            return -1;
+        entries[i].grfAccessPermissions = i < 2 ? FILE_ALL_ACCESS : FILE_GENERIC_READ | FILE_GENERIC_WRITE;
+        entries[i].grfAccessMode = GRANT_ACCESS;
+        entries[i].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        entries[i].Trustee.ptstrName = (LPWSTR)sid[i];
+    }
+    PACL acl = NULL;
+    if (SetEntriesInAclW(count, entries, NULL, &acl) != ERROR_SUCCESS)
+        return -1;
+    HANDLE h = CreateFileW(path, WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    int ok = h != INVALID_HANDLE_VALUE &&
+             SetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION |
+                             PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) == ERROR_SUCCESS;
+    if (h != INVALID_HANDLE_VALUE)
+        CloseHandle(h);
+    LocalFree(acl);
+    return ok ? 0 : -1;
+}
 static int socket_acl(void) {
-    /* The SYSTEM service lives under Program Files. Local operators receive
-     * read/write on this socket only, never create/delete on its parent. */
-    if (!machine)
-        return 0;
-    WCHAR path[256], computer[MAX_COMPUTERNAME_LENGTH + 1], group[128];
-    DWORD count = MAX_COMPUTERNAME_LENGTH + 1;
-    if (!wide(endpoint, path, 256) || !GetComputerNameW(computer, &count))
+    return machine ? windows_acl(endpoint, 0) : 0;
+}
+static int open_status_socket(void) {
+    /* Both paths are owned by the same service lock. Private --socket
+     * instances must never create or remove a public sibling. */
+    struct sockaddr_un addr = {0};
+    const char *base = strrchr(endpoint, '\\');
+    if (!base || strcmp(base + 1, "control.sock"))
         return -1;
-    swprintf(group, 128, L"%ls\\FastP2P Operators", computer);
-    unsigned char sid[SECURITY_MAX_SID_SIZE];
-    DWORD ss = sizeof(sid), ds = 256;
-    WCHAR domain[256];
-    SID_NAME_USE use;
-    if (!LookupAccountNameW(NULL, group, sid, &ss, domain, &ds, &use))
-        return GetLastError() == ERROR_NONE_MAPPED ? 0 : -1;
-    if (use != SidTypeAlias)
+    addr.sun_family = AF_UNIX;
+    size_t prefix = (size_t)(base + 1 - endpoint);
+    memcpy(addr.sun_path, endpoint, prefix);
+    memcpy(addr.sun_path + prefix, "status.sock", sizeof("status.sock"));
+    if (unlink(addr.sun_path) && errno != ENOENT)
         return -1;
-    PACL old = NULL, acl = NULL;
-    PSECURITY_DESCRIPTOR sd = NULL;
-    DWORD rc = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL,
-                                     &old, NULL, &sd);
-    if (rc == ERROR_SUCCESS && old) {
-        EXPLICIT_ACCESSW entry = {0};
-        entry.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE;
-        entry.grfAccessMode = GRANT_ACCESS;
-        entry.Trustee.TrusteeForm = TRUSTEE_IS_SID;
-        entry.Trustee.ptstrName = (LPWSTR)sid;
-        rc = SetEntriesInAclW(1, &entry, old, &acl);
-        if (!rc)
-            rc = SetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL,
-                                       acl, NULL);
-    } else if (!rc)
-        rc = ERROR_ACCESS_DENIED;
-    if (sd)
-        LocalFree(sd);
-    if (acl)
-        LocalFree(acl);
-    return rc ? -1 : 0;
+    op_socket fd = op_socket_open(AF_UNIX, SOCK_STREAM, 0);
+    if (fd == OP_INVALID_SOCKET)
+        return -1;
+    if (op_bind(fd, (struct sockaddr *)&addr, sizeof(addr))) {
+        op_close(fd);
+        return -1;
+    }
+    if (windows_acl(addr.sun_path, 1) || op_listen(fd, SLOTS)) {
+        op_close(fd);
+        unlink(addr.sun_path);
+        return -1;
+    }
+    strcpy(status_endpoint, addr.sun_path);
+    status_server = fd;
+    return 0;
 }
 #else
 static int socket_acl(void) {
@@ -327,32 +382,78 @@ static int socket_acl(void) {
     operator_group = g ? g->gr_gid : (gid_t)-1;
     if (g && chown(endpoint, (uid_t)-1, operator_group))
         return -1;
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* Only the system daemon offers a public, read-only status API. */
+    if (machine)
+        return chmod(endpoint, 0666);
+#endif
     return chmod(endpoint, g ? 0660 : 0600);
 }
 #endif
-static int authorized(op_socket fd) {
-#ifdef __APPLE__
+enum access_level { DENY, VIEW, OPERATE };
+static enum access_level peer_access(op_socket fd) {
+#if defined(__linux__) && !defined(__ANDROID__)
+    struct ucred peer;
+    socklen_t len = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) || len != sizeof(peer) ||
+        peer.uid == (uid_t)-1 || peer.gid == (gid_t)-1)
+        return DENY;
+    if (!machine)
+        return peer.uid == geteuid() || !peer.uid ? OPERATE : DENY;
+    if (!peer.uid)
+        return OPERATE;
+    if (operator_group == (gid_t)-1)
+        return VIEW;
+    if (peer.gid == operator_group)
+        return OPERATE;
+#ifdef SO_PEERGROUPS
+    /* Kernel snapshot at connect time. Do not trust a supplied UID, a recycled
+     * PID in /proc, or the account database instead of actual process groups. */
+    gid_t groups[64];
+    len = sizeof(groups);
+    gid_t *ids = groups;
+    int rc = getsockopt(fd, SOL_SOCKET, SO_PEERGROUPS, ids, &len);
+    if (rc && errno == ERANGE && len > sizeof(groups) && len <= 65536 * sizeof(gid_t)) {
+        ids = malloc(len);
+        if (!ids)
+            return VIEW;
+        rc = getsockopt(fd, SOL_SOCKET, SO_PEERGROUPS, ids, &len);
+    }
+    int member = 0;
+    if (!rc)
+        for (size_t i = 0; i < len / sizeof(gid_t); i++)
+            if (ids[i] == operator_group) {
+                member = 1;
+                break;
+            }
+    if (ids != groups)
+        free(ids);
+    if (member)
+        return OPERATE;
+#endif
+    return VIEW;
+#elif defined(__APPLE__)
     uid_t uid;
     gid_t gid;
     if (getpeereid((int)fd, &uid, &gid))
-        return 0;
+        return DENY;
     if (uid == geteuid() || !uid)
-        return 1;
+        return OPERATE;
     if (operator_group == (gid_t)-1)
-        return 0;
+        return DENY;
     if (gid == operator_group)
-        return 1;
+        return OPERATE;
     struct passwd *pw = getpwuid(uid);
     int groups[256], n = 256;
     if (!pw || getgrouplist(pw->pw_name, (int)gid, groups, &n))
-        return 0;
+        return DENY;
     for (int i = 0; i < n; i++)
         if ((gid_t)groups[i] == operator_group)
-            return 1;
-    return 0;
+            return OPERATE;
+    return DENY;
 #else
     (void)fd;
-    return 1; /* Linux and Windows check write access on connect. */
+    return OPERATE; /* The socket ACL restricts these platforms to operators. */
 #endif
 }
 int fp_ui_begin(const char *profile, const char *path, int system) {
@@ -402,8 +503,13 @@ int fp_ui_begin(const char *profile, const char *path, int system) {
     snprintf(endpoint, sizeof(endpoint), "%s", path);
     if (socket_acl() || op_listen(server, SLOTS))
         goto fail;
+#ifdef _WIN32
+    if (machine && open_status_socket())
+        fputs("FastP2P read-only status socket unavailable.\n", stderr);
+#endif
     for (int i = 0; i < SLOTS; i++)
         slots[i].fd = OP_INVALID_SOCKET;
+    next_sample = next_poll = 0;
     json_object *r = fastp2p_profile_read(profile_path);
     metadata(r);
     json_object_put(r);
@@ -454,11 +560,18 @@ void fp_ui_tick(fastp2p_client *c, int wait) {
         next_sample = 0;
         previously_running = c != NULL;
     }
-    op_pollfd f[SLOTS + 1];
+    op_pollfd f[SLOTS + 2];
     int map[SLOTS], count = 1;
     memset(f, 0, sizeof(f));
     f[0].fd = server;
     f[0].events = POLLIN;
+#ifdef _WIN32
+    if (status_server != OP_INVALID_SOCKET) {
+        f[count].fd = status_server;
+        f[count++].events = POLLIN;
+    }
+#endif
+    const int listeners = count;
     int timeout = wait ? 1000 : 0, watching = 0;
     for (int i = 0; i < SLOTS; i++) {
         session *s = &slots[i];
@@ -530,16 +643,23 @@ void fp_ui_tick(fastp2p_client *c, int wait) {
                 drop(s);
         }
     }
-    if (f[0].revents & POLLIN) {
-        op_socket fd = op_accept(server, NULL, NULL);
+    for (int listener = 0; listener < listeners; ++listener) {
+        if (!(f[listener].revents & POLLIN))
+            continue;
+        op_socket fd = op_accept(f[listener].fd, NULL, NULL);
         if (fd != OP_INVALID_SOCKET) {
+            /* The accepting listener fixes the role for this connection. */
+            enum access_level access = listener == 0 ? peer_access(fd) : VIEW;
+            /* Public watches must not consume all operator connections. */
+            int limit = access == VIEW ? SLOTS - 2 : SLOTS;
             int i = 0;
-            while (i < SLOTS && slots[i].fd != OP_INVALID_SOCKET)
+            while (i < limit && slots[i].fd != OP_INVALID_SOCKET)
                 i++;
-            if (i == SLOTS || !authorized(fd))
+            if (i == limit || access == DENY)
                 op_close(fd);
             else {
                 slots[i].fd = fd;
+                slots[i].read_only = access == VIEW;
                 slots[i].deadline = now + 3 * SEC;
             }
         }
@@ -554,9 +674,9 @@ void fp_ui_tick(fastp2p_client *c, int wait) {
             next_sample = c ? now + SEC : UINT64_MAX;
             sampled = 1;
         }
-        if (snapshot && s->sent != generation) {
+        if (snapshot[s->read_only] && s->sent != generation) {
             s->sent = generation;
-            queue(s, snapshot);
+            queue(s, snapshot[s->read_only]);
         }
     }
 }
@@ -570,12 +690,19 @@ void fp_ui_close(void) {
     unlink(endpoint);
     endpoint[0] = 0;
 #ifdef _WIN32
+    if (status_server != OP_INVALID_SOCKET) {
+        op_close(status_server);
+        status_server = OP_INVALID_SOCKET;
+        unlink(status_endpoint);
+        status_endpoint[0] = 0;
+    }
     CloseHandle(lock);
     lock = INVALID_HANDLE_VALUE;
 #else
     close(lock);
     lock = -1;
 #endif
-    free(snapshot);
-    snapshot = NULL;
+    free(snapshot[0]);
+    free(snapshot[1]);
+    snapshot[0] = snapshot[1] = NULL;
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 )
 
@@ -19,6 +20,7 @@ type Status struct {
 	State, Host, Node, Error string
 	Port                     int
 	Configured, Wanted       bool
+	ReadOnly                 bool `json:"readOnly,omitempty"` // absent on older, operator-only services
 	Peers                    []Peer
 }
 type Request struct {
@@ -27,27 +29,59 @@ type Request struct {
 	Port  int    `json:"port,omitempty"`
 	Token string `json:"token,omitempty"`
 }
-type Client struct{ Path string }
+type Client struct {
+	Path       string
+	statusPath string // Windows machine service only, never a private override.
+}
 
 func Default() Client {
 	p := os.Getenv("FASTP2P_UI_SOCKET")
 	if p == "" {
 		if runtime.GOOS == "windows" {
-			p = filepath.Join(os.Getenv("ProgramFiles"), "fastp2p", "control.sock")
+			dir := filepath.Join(os.Getenv("ProgramFiles"), "fastp2p")
+			return Client{Path: filepath.Join(dir, "control.sock"), statusPath: filepath.Join(dir, "status.sock")}
 		} else if runtime.GOOS == "darwin" {
 			p = "/private/var/fastp2p/control.sock"
 		} else {
 			p = "/var/run/fastp2p-control.sock"
 		}
 	}
-	return Client{p}
+	return Client{Path: p}
+}
+
+func dialError(err error, platform string) error {
+	// Winsock uses its own error range. Go's os.ErrPermission does not
+	// include WSAEACCES (10013), nor is WSAECONNREFUSED a POSIX errno.
+	const (
+		wsaAccess  = syscall.Errno(10013)
+		wsaRefused = syscall.Errno(10061)
+	)
+	switch {
+	case platform == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, wsaAccess)):
+		return errors.New("当前账户无权访问 control.sock，请确认后台支持只读查看，或检查 FastP2P Operators 组权限")
+	case errors.Is(err, os.ErrPermission):
+		return errors.New("没有本机控制接口的访问权限，请检查后台版本或重新登录以刷新用户组")
+	case errors.Is(err, os.ErrNotExist):
+		return errors.New("未找到本机控制接口，请检查后台服务是否启动并支持本地控制")
+	case errors.Is(err, syscall.ECONNREFUSED) || (platform == "windows" && errors.Is(err, wsaRefused)):
+		return errors.New("本机控制接口拒绝连接，请检查后台服务是否运行")
+	}
+	return errors.New("无法连接本机服务，请检查服务版本和运行状态")
 }
 
 func (c Client) stream(ctx context.Context, req Request, consume func(Status) bool) error {
 	var dial net.Dialer
 	conn, err := dial.DialContext(ctx, "unix", c.Path)
+	view := false
+	if err != nil && c.statusPath != "" && (req.Op == "status" || req.Op == "watch") {
+		// Preserve the primary diagnostic for older services without status.sock.
+		if viewer, fallbackErr := dial.DialContext(ctx, "unix", c.statusPath); fallbackErr == nil {
+			conn, err, view = viewer, nil, true
+			req = Request{Op: req.Op}
+		}
+	}
 	if err != nil {
-		return errors.New("无法连接本机服务，请检查服务版本、运行状态和操作权限")
+		return dialError(err, runtime.GOOS)
 	}
 	defer conn.Close()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -68,6 +102,10 @@ func (c Client) stream(ctx context.Context, req Request, consume func(Status) bo
 		}
 		if !msg.OK {
 			return errors.New(msg.Error)
+		}
+		if view || msg.Status.ReadOnly {
+			msg.Status.ReadOnly = true
+			msg.Status.Host, msg.Status.Port, msg.Status.Configured = "", 0, false
 		}
 		if !consume(msg.Status) {
 			return nil
@@ -91,12 +129,18 @@ func (c Client) Get(ctx context.Context) (Status, error) {
 }
 func (c Client) Watch(ctx context.Context, update func(Status)) {
 	delay := time.Second
+	readOnly := false
 	for ctx.Err() == nil {
-		err := c.stream(ctx, Request{Op: "watch"}, func(s Status) bool { delay = time.Second; update(s); return true })
+		err := c.stream(ctx, Request{Op: "watch"}, func(s Status) bool {
+			delay = time.Second
+			readOnly = s.ReadOnly
+			update(s)
+			return true
+		})
 		if ctx.Err() != nil {
 			return
 		}
-		update(Status{State: "unavailable", Error: err.Error()})
+		update(Status{State: "unavailable", Error: err.Error(), ReadOnly: readOnly})
 		select {
 		case <-ctx.Done():
 			return

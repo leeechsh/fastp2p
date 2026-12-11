@@ -146,7 +146,8 @@ try {
     Write-Host ''
     Write-Host 'FastPeer is installed.'
     Write-Host "  Tray program: $tray (running, in the notification area)"
-    if (-not $Token) { Write-Host '  Set the token and server: click the tray icon and open Settings' }
+    Write-Host '  Standard users can view status and peers without elevation.'
+    if (-not $Token) { Write-Host '  To change settings, run the tray as administrator or use a FastP2P Operators account.' }
     Write-Host '  Uninstall: run the install command again with -Uninstall or -Purge'
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

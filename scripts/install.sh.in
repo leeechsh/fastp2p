@@ -206,7 +206,6 @@ main() {
       elif [ "$installed_tag" = "$tag" ] && as_root "$ui" status >/dev/null 2>&1; then keep_service=1; fi
     fi
   fi
-  local joined=0
   if [ "$os" = macos ]; then
     # Members of the admin group may use the control socket.
     quit_tray
@@ -220,11 +219,10 @@ main() {
     [ "$keep_service" = 1 ] || as_root "$app/Contents/MacOS/fastp2p" setup-service || fail '后台服务安装失败'
     remove_old_app
   else
-    # Members of the group fastp2p may use fastpeer without sudo. The service
-    # gives the control socket to this group when it starts, so create it first.
+    # Group membership grants machine-wide control. Never enroll the caller implicitly.
     if ! getent group fastp2p >/dev/null 2>&1; then
       as_root groupadd --system fastp2p 2>/dev/null || as_root addgroup -S fastp2p 2>/dev/null ||
-        say '提示：无法创建用户组 fastp2p，普通用户需要用 sudo 运行 fastpeer'
+        say '无法创建 fastp2p 组，只有 root 可以管理连接和配置'
     fi
     as_root install -d -m 755 "$dir" "$root/usr/local/bin"
     as_root install -m 755 "$ui" "$cli"
@@ -232,9 +230,6 @@ main() {
     # Keep existing scripts and the previous /usr/local/bin symlink working.
     if [ -e "$dir/fastp2p-tui" ]; then as_root ln -sfn fastpeer "$dir/fastp2p-tui"; fi
     [ "$keep_service" = 1 ] || as_root "$core" setup-service || fail '后台服务安装失败'
-    if [ -n "$user" ] && getent group fastp2p >/dev/null 2>&1 && ! id -nG "$user" | tr ' ' '\n' | grep -qx fastp2p; then
-      if as_root usermod -aG fastp2p "$user" 2>/dev/null || as_root addgroup "$user" fastp2p 2>/dev/null; then joined=1; fi
-    fi
   fi
 
   local ready=0 i
@@ -288,13 +283,11 @@ main() {
     say '  打开终端界面：      fastpeer'
     say '  查看状态：          fastpeer status'
     if [ "$configured" = 0 ]; then
-      say '  设置 Token 和服务器：在界面里填写，或运行'
+      say '  配置网关和 Token 可运行'
       say "                      sudo fastpeer configure --server $server"
       say '                      sudo fastpeer connect'
     fi
-    if [ "$joined" = 1 ]; then
-      say "  已把 $user 加入用户组 fastp2p。重新登录后无需 sudo；在此之前请在命令前加 sudo。"
-    fi
+    say '  查看状态无需 sudo。修改连接和配置需要 root 或 fastp2p 组权限。'
   fi
   say '  卸载：              重新运行安装命令，并加上 --uninstall 或 --purge'
 }
