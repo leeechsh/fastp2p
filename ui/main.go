@@ -14,16 +14,25 @@ import (
 )
 
 type model struct {
-	owner  *core.Scope
-	client control.Client
-	state  *core.Signal[control.Status]
-	notice *core.Signal[string]
-	busy   *core.Signal[bool]
-	svc    *core.Signal[service.State]
+	owner     *core.Scope
+	client    control.Client
+	state     *core.Signal[control.Status]
+	notice    *core.Signal[string]
+	busy      *core.Signal[bool]
+	svc       *core.Signal[service.State]
+	updateTag *core.Signal[string]
 }
 
+func initialModel(cx *core.Scope, state control.Status) *model {
+	return &model{
+		owner: cx, client: control.Default(),
+		state:  core.NewSignalFunc(cx, state, func(a, b control.Status) bool { return reflect.DeepEqual(a, b) }),
+		notice: core.NewSignal(cx, ""), busy: core.NewSignal(cx, false),
+		svc: core.NewSignal(cx, service.State{}), updateTag: core.NewSignal(cx, ""),
+	}
+}
 func newModel(cx *core.Scope) *model {
-	m := &model{cx, control.Default(), core.NewSignalFunc(cx, control.Status{State: "loading"}, func(a, b control.Status) bool { return reflect.DeepEqual(a, b) }), core.NewSignal(cx, ""), core.NewSignal(cx, false), core.NewSignal(cx, service.State{})}
+	m := initialModel(cx, control.Status{State: "loading"})
 	ctx := cx.Context()
 	go m.client.Watch(ctx, func(s control.Status) { cx.Post(func() { m.state.Set(s) }) })
 	m.refresh()
@@ -245,6 +254,12 @@ func screen(cx *core.Scope, m *model) core.Node {
 				}}
 			}},
 		core.Text{ContentFunc: func() string { return message(m) }},
+		button("check-update", func() string { return "检查更新" }, m.checkUpdate),
+		core.Show{When: func() bool { return m.updateTag.Get() != "" && !m.state.Get().ReadOnly }, Then: func(*core.Scope) core.Node {
+			return button("apply-update", func() string {
+				return "更新至 " + service.ShortTag(m.updateTag.Get()) + " 并重启服务（隧道将断开）"
+			}, m.installUpdate)
+		}},
 		core.Text{Content: "本机可见的对端", Class: "font-semibold"},
 		core.Text{ContentFunc: func() string {
 			s := m.state.Get()

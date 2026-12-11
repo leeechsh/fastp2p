@@ -33,9 +33,11 @@ func icon() []byte {
 	return buf.Bytes()
 }
 func main() {
-	// The macOS installer configures the service through the app's own program.
-	// Windows builds have no console, so they only open the tray.
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || runtime.GOOS == "darwin" && cliCommand(os.Args[1])) {
+	handleWorker()
+	if len(os.Args) > 1 && cliCommand(os.Args[1]) {
+		if os.Args[1] != "--version" {
+			attachConsole()
+		}
 		_, code := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 		os.Exit(code)
 	}
@@ -114,6 +116,16 @@ func trayApp(cx *core.Scope) {
 				desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
 				desktop.MenuItem{Separator: true},
 				desktop.MenuItem{Label: "后台服务", Items: manage})
+		}
+		rows = append(rows, desktop.MenuItem{Label: "检查更新…", Disabled: busy, OnSelect: m.checkUpdate})
+		if tag := m.updateTag.Get(); tag != "" && !s.ReadOnly {
+			rows = append(rows, desktop.MenuItem{Label: "更新至 " + service.ShortTag(tag) + "…", Disabled: busy, OnSelect: func() {
+				base.ShowAlertDialog(cx, base.AlertDialog{Title: "更新 FastPeer 至 " + service.ShortTag(tag) + "？", Description: "同时更新核心和托盘，服务重启时隧道会短暂断开。", Actions: []core.AlertAction{{Label: "取消", Role: core.AlertCancel}, {Label: "更新并重启"}}}, func(answer string) {
+					if answer == "更新并重启" && m.updateTag.Get() == tag {
+						m.installUpdate()
+					}
+				})
+			}})
 		}
 		return append(rows,
 			desktop.MenuItem{Label: "登录时打开 FastPeer", Checkable: true, Checked: login.Get(), OnSelect: func() {

@@ -2,6 +2,7 @@
  * leave the service. All profile mutations run on the same thread as the core. */
 #include "platform.h"
 #include "ui_control.h"
+#include "github_update.h"
 #include "install.h"
 #include "config_internal.h"
 #include "bootstrap.h"
@@ -209,6 +210,7 @@ static void sample(fastp2p_client *c) {
                         : wanted ? "connecting"
                                  : "stopped";
     json_object_object_add(v, "state", json_object_new_string(state));
+    if (*fp_release_tag()) json_object_object_add(v, "releaseTag", json_object_new_string(fp_release_tag()));
     json_object_object_add(v, "wanted", json_object_new_boolean(wanted));
     if (c)
         json_object_object_add(v, "node", json_object_new_string(fastp2p_client_node(c)));

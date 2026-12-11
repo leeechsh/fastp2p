@@ -125,6 +125,8 @@ main() {
     quit_tray
     if [ "$remove" = keep ]; then as_root "$dir/fastp2p" uninstall --keep-config
     else as_root "$dir/fastp2p" uninstall; fi
+    as_root rm -f "$dir/fastpeer-update"
+    as_root rm -rf "$dir/.fastpeer-state"
     if [ "$os" = macos ]; then as_root rm -rf "$app"; remove_old_app
     else as_root rm -f "$cli" "$link" "$dir/fastp2p-tui"
       if [ "$(readlink "$root/usr/local/bin/fastp2p-tui" || true)" = /usr/local/fastp2p/fastp2p-tui ]; then as_root rm -f "$root/usr/local/bin/fastp2p-tui"; fi; fi
@@ -232,6 +234,9 @@ main() {
     [ "$keep_service" = 1 ] || as_root "$core" setup-service || fail '后台服务安装失败'
   fi
 
+  # Only the protected service directory supplies the privileged worker.
+  as_root install -d -m 755 "$dir"
+  as_root install -m 755 "$ui" "$dir/fastpeer-update"
   local ready=0 i
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
     if as_root "$cli" status >/dev/null 2>&1; then ready=1; break; fi

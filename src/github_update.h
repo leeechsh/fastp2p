@@ -13,6 +13,7 @@ int fp_github_fetch_child(const char *tag);
 int fp_github_newer(const char *target, const char *current);
 int fp_github_order(json_object *order, const char *current);
 fp_github_job *fp_github_start(json_object *order);
+enum { FP_GITHUB_SUPERVISED = 2 };
 int fp_github_finish(fp_github_job **job, uint64_t *id, const char **failure);
 void fp_github_cancel(fp_github_job **job);
 #endif

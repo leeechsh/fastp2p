@@ -141,6 +141,30 @@ static void check_worker_isolation(void) {
     json_object_put(order);
 }
 
+// A supervisor owns the swap. None of these statuses may fall through
+// to the C core-only installer, including a plain zero exit from an old UI.
+static void check_bundle_result(void) {
+    const char *reasons[] = {NULL, "metadata", "download", "verify", "apply", "busy", "apply"};
+    for (int i = 0; i < 7; ++i) {
+        fp_github_job *job = calloc(1, sizeof(*job));
+        assert(job);
+        job->bundle = 1;
+        job->id = 55;
+        job->child = fork();
+        assert(job->child >= 0);
+        if (!job->child) _exit(i == 6 ? 0 : 42+i);
+        uint64_t id = 0;
+        const char *failure = NULL;
+        int result = 0;
+        for (int j = 0; j < 500 && !result; ++j) {
+            result = fp_github_finish(&job, &id, &failure);
+            if (!result) usleep(10000);
+        }
+        assert(result == FP_GITHUB_SUPERVISED && !job && id == 55);
+        assert(i ? failure && !strcmp(failure, reasons[i]) : !failure);
+    }
+}
+
 int main(int argc,char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--github-fetch")) {
         assert(!strcmp(argv[2], NEW_TAG));
@@ -150,6 +174,7 @@ int main(int argc,char **argv) {
     }
     if (argc==2 && !strcmp(argv[1],"--live")) { check_public_api();return 0; }
     check_policy();
+    check_bundle_result();
     check_metadata();
     if (*fp_release_asset()) {
         unsetenv("FASTP2P_DISABLE_GITHUB_UPDATE");

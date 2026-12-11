@@ -143,6 +143,8 @@ class Installer(unittest.TestCase):
     def test_linux_install_with_token(self):
         p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)
+        folder = self.root / 'usr/local/fastp2p'
+        self.assertEqual((folder / 'fastpeer-update').read_bytes(), (folder / 'fastpeer').read_bytes())
         self.assertIn(f'fastpeer-{UI_VERSION}-linux-x86_64', p.stdout)
         log = self.read('log')
         for want in ('core --check-sdwan', 'core setup-service', 'ui status',
@@ -221,6 +223,8 @@ class Installer(unittest.TestCase):
         self.assertIn(f'fastpeer-{UI_VERSION}-macos-arm64', p.stdout)  # Rosetta reports x86_64
         app = self.root / 'Applications/FastPeer.app/Contents/MacOS'
         self.assertTrue((app / 'fastpeer').exists())
+        worker = self.root / 'usr/local/fastp2p/fastpeer-update'
+        self.assertEqual(worker.read_bytes(), (app / 'fastpeer').read_bytes())
         # umask 077 must not leak into the installed app: the user runs the tray.
         for path in [self.root / 'Applications/FastPeer.app', *(self.root / 'Applications/FastPeer.app').rglob('*')]:
             mode = path.stat().st_mode
@@ -238,6 +242,7 @@ class Installer(unittest.TestCase):
         p = self.run_script('--uninstall', OS='Darwin', CPU='arm64')
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertFalse((self.root / 'Applications/FastPeer.app').exists())
+        self.assertFalse(worker.exists())
         self.assertIn('core uninstall --keep-config', self.read('log'))
 
     def test_macos_intel_without_token(self):

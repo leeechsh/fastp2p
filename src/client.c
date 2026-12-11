@@ -27521,13 +27521,14 @@ int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
 #ifdef FASTP2P_GITHUB_UPDATE
     uint64_t upgrade_id;
     const char *failure;
-    if (!c->stopping && fp_github_finish(&c->github_job, &upgrade_id, &failure)) {
+    int finished = c->stopping ? 0 : fp_github_finish(&c->github_job, &upgrade_id, &failure);
+    if (finished) {
         if (c->login_ok) github_report(c, upgrade_id, failure ? "failed" : "installing", failure);
         if (failure) {
             emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, "GitHub update failed");
         } else {
             emit(c, FASTP2P_EVENT_STATE, 0, 0, "installing verified GitHub release");
-            c->upgrade_stop_at = mono() + 500 * MS;
+            if (finished != FP_GITHUB_SUPERVISED) c->upgrade_stop_at = mono() + 500 * MS;
         }
     }
 #endif

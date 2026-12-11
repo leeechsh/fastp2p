@@ -17,10 +17,10 @@ import (
 
 type Peer struct{ Name, IP, Link string }
 type Status struct {
-	State, Host, Node, Error string
-	Port                     int
-	Configured, Wanted       bool
-	ReadOnly                 bool `json:"readOnly,omitempty"` // absent on older, operator-only services
+	State, Host, Node, Error, ReleaseTag string
+	Port                                 int
+	Configured, Wanted                   bool
+	ReadOnly                             bool `json:"readOnly,omitempty"` // absent on older, operator-only services
 	// Claimable: a Windows service with no owner yet. The first desktop
 	// account to claim it may operate it from then on.
 	Claimable bool `json:"claimable,omitempty"`

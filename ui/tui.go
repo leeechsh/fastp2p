@@ -10,6 +10,7 @@ import (
 )
 
 func main() {
+	handleWorker()
 	if handled, code := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
 		os.Exit(code)
 	}

@@ -1,4 +1,4 @@
-# FastPeer 0.1.2
+# FastPeer 0.1.3
 
 界面是独立的 Go 模块，使用 NSGo v0.6.0。Windows 与 macOS 使用系统托盘，Linux 使用终端界面。网络由 C 服务负责，安装包附带配套的 FastP2P C 核心。界面版本由 `ui/VERSION` 定义。设置显示已安装后台的版本，界面单独升级不会改变 Token、节点身份或后台的发布标签。
 
@@ -21,6 +21,30 @@
 首次手动打开托盘、后台服务又未安装时，界面会打开设置窗口。安装后由有操作权限的用户在设置窗口填写服务器和 Token 再连接。
 
 `setup-service` 也可以直接在终端运行。它与 `--install <Token>` 不同：不连接网关，不校验 Token，只注册服务并创建空配置。服务启动后等待界面写入配置。
+
+## 客户端更新
+
+需要先通过支持整包更新的安装脚本安装一次。安装脚本将同一份界面程序复制为受保护的 `fastpeer-update`（Windows 加 `.exe`），让网关通知和本机确认共用下载、验证、替换和回退流程。0.1.2 及更早版本的客户端没有此程序。对已配置好自建网关的设备，重新运行新版脚本时使用 Windows 的 `-NoPrompt` 或 macOS、Linux 的 `--no-prompt` 保留配置。
+
+Windows 和 macOS 托盘、Linux TUI 均可选择「检查更新」。只读账户可以检查版本。操作员在有新版时可选择安装，Windows 和 macOS 由系统请求管理员授权。Linux 上以普通用户运行时按提示在终端用 sudo 执行。原有「更新后台服务」仍用于安装本地附带的核心。
+
+| 命令 | 用途 |
+| --- | --- |
+| `fastpeer version` | 查看界面版本 |
+| `fastpeer update --check` | 对比界面、核心和 GitHub 最新正式版，不写入安装目录 |
+| `fastpeer update` | 先显示版本并询问是否安装 |
+| `fastpeer update --yes` | 跳过交互确认，仍需要系统权限 |
+| `fastpeer update --rollback` | 从本机快照切回上一套核心和界面，无需访问 GitHub |
+
+Windows PowerShell 检查示例。GUI 程序接入管道可等待它输出完毕。
+
+```powershell
+& "$env:ProgramFiles\fastp2p\fastpeer.exe" update --check | Out-Host
+```
+
+macOS 在终端执行 `/Applications/FastPeer.app/Contents/MacOS/fastpeer update --check`。Linux 检查使用 `fastpeer update --check`，安装使用 `sudo fastpeer update`。安装时会重启服务，正在使用的隧道会暂时中断。完成后重新打开托盘或 TUI 加载新的界面文件。
+
+每次成功安装保留一个本地版本。新服务未能按原连接意图稳定就绪时会尝试自动恢复旧文件并重新启动。手动回退也会验证备份和启动结果。网关不能命令客户端降级。详见[检查与回退机制](../README.md#手动更新和网关更新)。
 
 ## 一键安装
 
@@ -62,7 +86,7 @@ Windows 在管理员 PowerShell 中运行 `& ([scriptblock]::Create((irm 'https:
 python3 scripts/package.py --target macos-arm64 --ui fastpeer --core fastp2p --out dist
 ```
 
-目标为 `macos-arm64`、`macos-x86_64`、`windows-x86_64`、`linux-x86_64`、`linux-aarch64`，输出 `dist/fastpeer-0.1.2-<目标>.zip`（Linux 为 `.tar.gz`），内含界面、核心、README 和依赖许可证。macOS 包做本地签名，未公证。GitHub Actions 用同一个脚本打包。
+目标为 `macos-arm64`、`macos-x86_64`、`windows-x86_64`、`linux-x86_64`、`linux-aarch64`，输出 `dist/fastpeer-0.1.3-<目标>.zip`（Linux 为 `.tar.gz`），内含界面、核心、README 和依赖许可证。macOS 包做本地签名，未公证。GitHub Actions 用同一个脚本打包。
 
 ## 使用
 
@@ -132,7 +156,7 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 
 临时修改配置时，退出普通托盘，右键以管理员身份运行 `fastpeer.exe`。长期授权时，仅将可信用户加入本机 `FastP2P Operators` 组。新建组后需要重启客户端服务，网络会短暂中断。新增成员需注销后重新登录。安装、更新和卸载系统服务仍要求管理员授权。
 
-cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.sock`，也不要放宽安装目录或配置文件权限。仅升级网关下发的核心不会替换旧托盘。
+cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.sock`，也不要放宽安装目录或配置文件权限。旧版的网关升级流程只替换核心，首次迁移请使用完整安装脚本。
 
 ## 本机控制接口
 

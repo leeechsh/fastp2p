@@ -40,7 +40,7 @@ function Fail([string]$Message) { throw "FastPeer: $Message" }
 
 # This is a Windows GUI executable. Use explicit pipes and wait for the
 # process itself on Windows PowerShell 5.1 and PowerShell 7 alike.
-function Invoke-Core([string]$Path, [string]$Command, [string]$InstallToken = '') {
+function Invoke-Core([string]$Path, [string]$Command, [string]$InstallToken = '', [switch]$ProbeInstalledTag) {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
     $info.Arguments = $Command
@@ -62,6 +62,11 @@ function Invoke-Core([string]$Path, [string]$Command, [string]$InstallToken = ''
         $proc.WaitForExit()
         $text = $stdout.GetAwaiter().GetResult().Trim()
         [void]$stderr.GetAwaiter().GetResult()
+        # Pre-cslee.3 clients return usage (2) for the unknown --release-tag.
+        # Never relax exit status checks for the package or service operations.
+        if ($ProbeInstalledTag -and $Command -ceq '--release-tag' -and $proc.ExitCode -eq 2) {
+            return $null
+        }
         if ($proc.ExitCode -ne 0) {
             Fail "fastp2p.exe $Command failed (exit code $($proc.ExitCode)). Check Windows security history and the service log."
         }
@@ -74,12 +79,32 @@ function Invoke-Core([string]$Path, [string]$Command, [string]$InstallToken = ''
     }
 }
 
+function Get-InstalledTag([string]$Path, [string]$PackageCore, [string]$PackageTag, [string]$PackageVersion) {
+    # A retry after the core was copied can finish just the tray installation.
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq
+        (Get-FileHash -LiteralPath $PackageCore -Algorithm SHA256).Hash) {
+        return $PackageTag
+    }
+    $installedTag = Invoke-Core $Path '--release-tag' -ProbeInstalledTag
+    if ($null -ne $installedTag) { return $installedTag }
+    $version = Invoke-Core $Path '--version'
+    $pattern = '^fastp2p ([0-9]+\.[0-9]+\.[0-9]+) ABI 1$'
+    if ($version -cnotmatch $pattern) { Fail 'Cannot identify the installed fastp2p.exe. Refusing to replace it.' }
+    $currentVersion = [version]$Matches[1]
+    if ($PackageVersion -cnotmatch $pattern -or $currentVersion -gt [version]$Matches[1]) {
+        Fail 'Cannot safely upgrade the installed core. Refusing a possible downgrade.'
+    }
+    Write-Host "Installed FastP2P $currentVersion has no release tag. Upgrading the service."
+    return $null
+}
+
 $tag = '@TAG@'
 $base = '@BASE@'
 $expected = '@SHA256@'
 $top = 'fastpeer-@UIVERSION@-windows-x86_64'
 $dir = Join-Path $env:ProgramFiles 'fastp2p'
 $tray = Join-Path $dir 'fastpeer.exe'
+$worker = Join-Path $dir 'fastpeer-update.exe'
 
 if ($Token -and $Token -notmatch '^[1-9][0-9]{15}$') { Fail 'The token is 16 digits and does not start with 0' }
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -93,17 +118,26 @@ function Stop-Tray {
         Where-Object { $_.Path -in @($tray, $legacyTray) } | Stop-Process -Force
 }
 function Update-LoginEntry {
+    param(
+        [string]$run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run',
+        [string]$approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+    )
     # Only migrate the exact NSGo login command registered for the old tray.
-    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-    $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+    # Get-ItemPropertyValue can throw for missing values even with SilentlyContinue.
+    # RegistryKey.GetValue returns null when an optional value is absent.
+    if (-not (Test-Path -LiteralPath $run)) { return }
+    $runKey = Get-Item -LiteralPath $run
     foreach ($name in @('top.fastp2p.control', 'fastp2p-ui')) {
-        $cmd = Get-ItemPropertyValue -LiteralPath $run -Name $name -ErrorAction SilentlyContinue
+        $cmd = $runKey.GetValue($name)
+        if ($cmd -isnot [string]) { continue }
         if ($cmd -notin @("`"$legacyTray`" --nsgo-launched-at-login", "$legacyTray --nsgo-launched-at-login")) { continue }
         $dest = if ($name -eq 'fastp2p-ui') { 'fastpeer' } else { $name }
         Set-ItemProperty -LiteralPath $run -Name $dest -Value "`"$tray`" --nsgo-launched-at-login"
         if ($dest -ne $name) {
-            $flags = Get-ItemPropertyValue -LiteralPath $approved -Name $name -ErrorAction SilentlyContinue
-            if ($null -ne $flags) { Set-ItemProperty -LiteralPath $approved -Name $dest -Value $flags }
+            if (Test-Path -LiteralPath $approved) {
+                $flags = (Get-Item -LiteralPath $approved).GetValue($name)
+                if ($null -ne $flags) { Set-ItemProperty -LiteralPath $approved -Name $dest -Value $flags }
+            }
             Remove-ItemProperty -LiteralPath $run -Name $name
         }
     }
@@ -115,7 +149,8 @@ if ($Uninstall -or $Purge) {
     Stop-Tray
     if ($Purge) { [void](Invoke-Core $installed 'uninstall') }
     else { [void](Invoke-Core $installed 'uninstall --keep-config') }
-    Remove-Item -Force -ErrorAction SilentlyContinue $tray, $legacyTray
+    Remove-Item -Force -ErrorAction SilentlyContinue $tray, $legacyTray, $worker
+    Remove-Item -LiteralPath (Join-Path $dir '.fastpeer-state') -Recurse -Force -ErrorAction SilentlyContinue
     if ($Purge) { Write-Host 'Uninstalled. Settings and node identity were deleted.' } else { Write-Host 'Uninstalled. Settings and node identity were kept.' }
     return
 }
@@ -140,7 +175,8 @@ try {
     if (-not (Test-Path $core) -or -not (Test-Path $ui)) { Fail 'The package is incomplete' }
     $abi = Invoke-Core $core '--control-abi'
     if ($abi -cne '1') { Fail 'Unsupported control ABI. This tray requires ABI 1.' }
-    Write-Host ((Invoke-Core $core '--version') + ' - SHA-256 OK')
+    $packageVersion = Invoke-Core $core '--version'
+    Write-Host ($packageVersion + ' - SHA-256 OK')
     if ($DryRun) { Write-Host 'Verified. Nothing was changed.'; return }
 
     if (-not $Token -and -not $NoPrompt -and [Environment]::UserInteractive) {
@@ -153,7 +189,7 @@ try {
     $installed = Join-Path $dir 'fastp2p.exe'
     $keepService = $false
     if (Test-Path -LiteralPath $installed) {
-        $currentTag = Invoke-Core $installed '--release-tag'
+        $currentTag = Get-InstalledTag $installed $core $tag $packageVersion
         $current = Get-TagKey $currentTag
         if ($current) {
             $order = Compare-TagKey $current (Get-TagKey $tag)
@@ -172,6 +208,7 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -Force -LiteralPath $ui -Destination $tray
+    Copy-Item -Force -LiteralPath $ui -Destination $worker
     Update-LoginEntry
     Remove-Item -LiteralPath $legacyTray -Force -ErrorAction SilentlyContinue
     # Start the tray as the signed-in user, not with this window's administrator rights.

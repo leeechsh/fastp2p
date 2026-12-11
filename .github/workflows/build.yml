@@ -96,6 +96,10 @@ jobs:
         with:
           go-version-file: ui/go.mod
           cache-dependency-path: ui/go.sum
+      - name: Verify the desktop update flow
+        if: matrix.run_tests
+        working-directory: ui
+        run: go test -run '^TestUpdate|^TestRollback|^TestLock' ./...
       - name: Build and package FastPeer.app
         run: |
           goarch=${{ matrix.arch }}; [ "$goarch" = x86_64 ] && goarch=amd64
@@ -152,6 +156,7 @@ jobs:
           (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags nsgo_release -trimpath -ldflags=-H=windowsgui -o "$PWD/../build/windows/fastpeer.exe" .)
           (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o ../build/windows/test-tray.exe .)
           (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o ../build/windows/test-tray-control.exe ./internal/control)
+          (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go test -c -o ../build/windows/test-updater.exe ./internal/updater)
           python3 ui/scripts/package.py --target windows-x86_64 --ui build/windows/fastpeer.exe --core build/windows/fastp2p.exe --out dist
       - uses: actions/upload-artifact@v4
         with:
@@ -188,7 +193,9 @@ jobs:
           # Quote Go test flags: PowerShell splits an unquoted -test.v at the dot.
           & build/windows/test-tray-control.exe '-test.v'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & build/windows/test-tray.exe '-test.v' '-test.run' '^(TestViewerMenu|TestFormActions)$'
+          & build/windows/test-updater.exe '-test.v'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & build/windows/test-tray.exe '-test.v' '-test.run' '^(TestViewerMenu|TestFormActions|TestUpdateCommands|TestUpdateUI)$'
           exit $LASTEXITCODE
       - name: Windows client reports its version
         shell: pwsh

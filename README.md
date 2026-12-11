@@ -58,7 +58,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 & ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.2-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.3-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 构建和发布
 
@@ -68,9 +68,9 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 | 文件 | 用途 |
 | --- | --- |
-| `fastpeer-0.1.2-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
-| `fastpeer-0.1.2-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
-| `fastpeer-0.1.2-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
+| `fastpeer-0.1.3-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
+| `fastpeer-0.1.3-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
+| `fastpeer-0.1.3-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
 | `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
 | `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
 | `SHA256SUMS.txt` | 所有文件的摘要 |
@@ -79,14 +79,22 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 **配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
 
-### 由网关通知的 GitHub 更新
+### 手动更新和网关更新
+
+**完整安装**使用同一个更新程序处理本机确认与网关通知。Windows、macOS 托盘及 Linux TUI 选择「检查更新」，也可以用 `fastpeer update --check`。安装、确认和回退命令见[三端更新说明](ui/README.md#客户端更新)。已有 0.1.2 及更早的安装需要先用含新更新程序的安装脚本覆盖安装一次。旧版收到网关命令只会替换核心。
+
+本机确认后，更新程序再次从 GitHub 核对目标标签。网关也只能指定正式版标签和任务 ID，不能指定下载地址、校验值、命令、目录或回退版本。更新程序核对整包与独立核心的大小和摘要，检查服务标签、控制 ABI、配置兼容性和界面版本。macOS 会检查应用包签名结构。验证通过才暂停服务并替换应用、更新程序与核心。配置和身份文件不在替换范围内。
+
+系统安装目录内的 `.fastpeer-state` 用于排他锁、临时文件和上一版快照。重启后，本机状态接口须连续 5 秒报告目标版本，并满足原连接意图。原来要求连接的设备须登录网关，主动断开的设备须保持停止。90 秒内未满足、替换中断或启动失败会触发整套恢复。恢复依赖服务管理器与安装目录可用，恢复失败时保留 `pending` 和备份。断电或更新进程被强杀后，下一次进入更新程序的安装流程会先尝试恢复。更新期间隧道会短暂中断。健康检查不验证任意两台设备间的打洞成功率。
+
+#### 仅安装核心的兼容路径
 
 正式版 CLI 支持管理员在网关的“客户端更新”页面选择设备、确认重启后通知升级。客户端自行查询 [固定仓库的最新正式版](https://github.com/leeechsh/fastp2p/releases/latest)，仅接受与通知完全一致、且比当前标签更新的版本。按主版本、次版本、补丁和 cslee 编号逐项比较。用 `fastp2p --release-tag` 查看完整标签。普通本地构建显示 `development`，不接受远程更新。可在客户端服务环境中设置 `FASTP2P_DISABLE_GITHUB_UPDATE=1` 并重启服务以停用。
 
-- 支持 macOS arm64、x86_64，Linux x86_64、aarch64，以及已安装为系统服务的 Windows x64。更新只替换后台程序，界面在下次打开时发现后台程序比附带的新，不会提示降级。armv7、riscv64、mips64el 等平台的 Release 已不再提供文件，网关页面会显示“最新版没有这个平台的文件”。Android 和嵌入式 SDK 不接受此指令。
+- 支持 macOS arm64、x86_64，Linux x86_64、aarch64，以及已安装为系统服务的 Windows x64。未安装整包更新程序时，网关更新只替换后台程序。armv7、riscv64、mips64el 等平台的 Release 已不再提供文件，网关页面会显示“最新版没有这个平台的文件”。Android 和嵌入式 SDK 不接受此指令。
 - 客户端使用公共 TLS 信任链访问 GitHub API、GitHub 下载地址和发行文件 CDN，无需网关代下载。Linux 需安装系统 CA 证书。网络受限、API 限流或查不到对应文件时拒绝升级。每台客户端最多同时下载一份，发起后有 60 秒冷却。
 - 安装前核对 GitHub API 中的文件大小和 SHA-256，拒绝额外的下载地址、摘要、脚本和降级指令。文件通过校验后再运行其 `--release-tag` 核对目标版本。校验依赖 GitHub 的发布权限和构建流程，未使用独立的离线签名密钥。
-- 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 在启动新程序的 `exec` 调用失败时尝试恢复旧文件。Windows 由服务更新助手完成替换和启动检查。进程已经启动但连接不上网关时，需要手动排查，不能依靠自动回退。
+- 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 沿用核心启动试用与恢复机制，Windows 由服务更新助手完成替换和启动检查。旧版本是否支持启动失败回退取决于其自身实现。
 - GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从界面安装包中提取固定路径的常规文件，以原来的文件名附加到 Release，并检查每个文件都包含目标标签。
 
 ### 公网打洞使用哪个网络出口？

@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
@@ -116,6 +117,7 @@ struct fp_github_job {
     char tag[96], staged[4200], digest[65];
     size_t size, used;
     const char *failure;
+    int bundle;
     char *metadata;
     FILE *file;
     EVP_MD_CTX *hash;
@@ -353,6 +355,88 @@ static int child_done(fp_github_job *job, int cancel) {
 }
 #endif
 
+/* Full installations provision a protected copy of FastPeer next to the
+ * service. Never look in PATH, the current directory or the user's desktop.
+ * Return 0 only for a standalone CLI. A broken helper must fail closed. */
+static int start_bundle(fp_github_job *job) {
+    if (strncmp(job->tag, "fastpeer-v", 10)) return 0;
+#ifdef _WIN32
+    wchar_t path[4096], cmd[4300];
+    DWORD n = GetModuleFileNameW(NULL, path, 4096);
+    if (!n || n >= 4096) return -1;
+    wchar_t *file = wcsrchr(path, L'\\');
+    if (!file || file-path > 4050) return -1;
+    wcscpy(file+1, L"fastpeer-update.exe");
+    DWORD attr = GetFileAttributesW(path);
+    if (attr == INVALID_FILE_ATTRIBUTES) return GetLastError()==ERROR_FILE_NOT_FOUND ? 0 : -1;
+    if ((attr & (FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) ||
+        swprintf(cmd,4300,L"\"%ls\" --gateway-update %hs",path,job->tag)<=0) return -1;
+    STARTUPINFOW si = {0}; PROCESS_INFORMATION pi = {0};
+    si.cb = sizeof(si);
+    if (!CreateProcessW(path,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,NULL,&si,&pi)) return -1;
+    CloseHandle(pi.hThread);
+    job->thread=pi.hProcess;
+#else
+    char own[4096];
+    if (fp_update_own_path(own,sizeof(own))) return -1;
+    if (strcmp(own,"/usr/local/fastp2p/fastp2p")) return 0;
+    const char *helper="/usr/local/fastp2p/fastpeer-update";
+    struct stat st;
+    if (lstat(helper,&st)) return errno==ENOENT ? 0 : -1;
+    if (!S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 0022) ||
+        lstat("/usr/local/fastp2p",&st) || !S_ISDIR(st.st_mode) || st.st_uid ||
+        (st.st_mode & 0022) || geteuid()) return -1;
+    long limit=sysconf(_SC_OPEN_MAX);
+    job->child=fork();
+    if (job->child<0) return -1;
+    if (!job->child) {
+#ifdef SYS_close_range
+        if (syscall(SYS_close_range,3u,~0u,0u)!=0)
+#endif
+        {
+            if (limit<0) _exit(46);
+            for (long fd=3;fd<limit;++fd) close((int)fd);
+        }
+        char *const args[]={(char *)helper,"--gateway-update",job->tag,NULL};
+        execv(helper,args);
+        _exit(46);
+    }
+#endif
+    job->bundle=1;
+    return 1;
+}
+
+/* Shared exit protocol with ui/internal/updater. Success means the independent
+ * supervisor owns restart and rollback; do not terminate the service here. */
+static int bundle_done(fp_github_job *job,int cancel) {
+    unsigned code=46;
+#ifdef _WIN32
+    DWORD result;
+    if (WaitForSingleObject(job->thread,0)==WAIT_TIMEOUT) {
+        if (!cancel) return 0;
+        TerminateProcess(job->thread,46);
+    }
+    if (GetExitCodeProcess(job->thread,&result)) code=result;
+    CloseHandle(job->thread);
+#else
+    int status;
+    if (cancel) kill(job->child,SIGKILL);
+    pid_t pid;
+    do { pid=waitpid(job->child,&status,cancel ? 0 : WNOHANG); } while(pid<0 && errno==EINTR);
+    if (!pid) return 0;
+    if (pid>0 && WIFEXITED(status)) code=(unsigned)WEXITSTATUS(status);
+#endif
+    switch(code) {
+    case 42: job->failure=NULL; break;
+    case 43: job->failure="metadata"; break;
+    case 44: job->failure="download"; break;
+    case 45: job->failure="verify"; break;
+    case 47: job->failure="busy"; break;
+    default: job->failure="apply"; break;
+    }
+    return 1;
+}
+
 fp_github_job *fp_github_start(json_object *order) {
     if (!fp_github_enabled() || !fp_github_order(order,fp_release_tag())) return NULL;
     fp_github_job *job=calloc(1,sizeof(*job));
@@ -361,6 +445,9 @@ fp_github_job *fp_github_start(json_object *order) {
     atomic_init(&job->cancel,0);
     job->id=op_integer(order,"upgradeId");
     strcpy(job->tag,string_field(order,"tag"));
+    int bundle=start_bundle(job);
+    if (bundle<0) { free(job); return NULL; }
+    if (bundle) return job;
 #ifdef _WIN32
     job->thread=(HANDLE)_beginthreadex(NULL,0,worker,job,0,NULL);
     if (!job->thread) { free(job); return NULL; }
@@ -375,6 +462,7 @@ fp_github_job *fp_github_start(json_object *order) {
 }
 
 static int worker_done(fp_github_job *job, int cancel) {
+    if (job->bundle) return bundle_done(job,cancel);
 #ifdef _WIN32
     if (cancel) atomic_store(&job->cancel, 1);
     else if (!atomic_load(&job->done)) return 0;
@@ -391,6 +479,7 @@ int fp_github_finish(fp_github_job **slot, uint64_t *id, const char **failure) {
     if (!job || !worker_done(job, 0)) return 0;
     *id=job->id;
     *failure=job->failure;
+    if (job->bundle) { free(job); *slot=NULL; return FP_GITHUB_SUPERVISED; }
     char error[256] = {0};
     if (!*failure && fp_update_apply(job->staged,job->tag,error,sizeof(error))) {
         fprintf(stderr, "fastp2p: release installation failed: %s\n", error);

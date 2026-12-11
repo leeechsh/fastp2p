@@ -101,7 +101,7 @@ func TestViewerMenu(t *testing.T) {
 		switch row.Label {
 		case "节点":
 			found = len(row.Items) == 1 && row.Items[0].Label == "peer  ·  直连"
-		case "查看状态…", "登录时打开 FastPeer", "退出托盘":
+		case "查看状态…", "检查更新…", "登录时打开 FastPeer", "退出托盘":
 		default:
 			if !row.Disabled && !row.Separator {
 				t.Fatalf("unexpected viewer action %q", row.Label)
