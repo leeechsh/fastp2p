@@ -185,9 +185,10 @@ jobs:
         run: |
           & build/windows/test-control-windows.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & build/windows/test-tray-control.exe -test.v
+          # Quote Go test flags: PowerShell splits an unquoted -test.v at the dot.
+          & build/windows/test-tray-control.exe '-test.v'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & build/windows/test-tray.exe -test.v -test.run '^(TestViewerMenu|TestFormActions)$'
+          & build/windows/test-tray.exe '-test.v' '-test.run' '^(TestViewerMenu|TestFormActions)$'
           exit $LASTEXITCODE
       - name: Windows client reports its version
         shell: pwsh
