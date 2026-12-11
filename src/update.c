@@ -29,6 +29,10 @@
 #endif
 
 #define FP_UPDATE_SERVICE "fastp2p"
+
+// Borrowed from the CLI only while its client instance is running.
+static const char *update_profile;
+void fp_update_set_profile(const char *path) { update_profile = path; }
 #ifndef _WIN32
 #define FP_UPDATE_TEMP_PREFIX "/tmp/.fastp2p-download-"
 #define FP_UPDATE_TEMP_FILE "/package"
@@ -155,13 +159,18 @@ static int probe_executable(const wchar_t *path, const char *tag) {
     HANDLE input, output;
     if (!CreatePipe(&input, &output, &inheritable, 0))
         return -1;
-    wchar_t command[4200];
+    wchar_t command[8400], profile[4096];
+    int length = -1;
+    if (!update_profile)
+        length = swprintf(command, 8400, L"\"%ls\" --release-tag", path);
+    else if (!strchr(update_profile, '"') && !wide(update_profile, profile, 4096))
+        length = swprintf(command, 8400, L"\"%ls\" --check-update-profile \"%ls\"", path, profile);
     STARTUPINFOW startup = {.cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
                             .hStdOutput = output, .hStdError = output};
     PROCESS_INFORMATION process;
     int ok = 0;
     if (SetHandleInformation(input, HANDLE_FLAG_INHERIT, 0) &&
-        swprintf(command, 4200, L"\"%ls\" --release-tag", path) > 0 &&
+        length > 0 && length < 8400 &&
         CreateProcessW(path, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL,
                        &startup, &process)) {
         DWORD code = 1, available = 0, read = 0;
@@ -213,6 +222,27 @@ static int start_service(SC_HANDLE service) {
     return -1;
 }
 
+// SERVICE_RUNNING precedes profile parsing. The new service removes this
+// private installation-directory marker only after five seconds online.
+static int start_and_confirm(SC_HANDLE service, const wchar_t *target) {
+    wchar_t path[4200];
+    if (swprintf(path, 4200, L"%ls.pending", target) <= 0) return -1;
+    HANDLE marker = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (marker == INVALID_HANDLE_VALUE) return -1;
+    CloseHandle(marker);
+    if (!start_service(service)) {
+        for (int i = 0; i < 180; ++i) {
+            DWORD state;
+            if (service_state(service, &state) || state != SERVICE_RUNNING) break;
+            if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND)
+                return 0;
+            Sleep(500);
+        }
+    }
+    DeleteFileW(path);
+    return -1;
+}
+
 int fp_update_replace_file(const wchar_t *source, const wchar_t *target) {
     for (int attempt = 0; attempt < 100; ++attempt) {
         if (MoveFileExW(source, target, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
@@ -240,7 +270,7 @@ int fp_update_swap(const char *staged, const char *target, const char *service) 
         int replaced = CopyFileW(wide_target, previous, FALSE) &&
                        CopyFileW(wide_staged, replacement, FALSE) &&
                        !fp_update_replace_file(replacement, wide_target);
-        if (replaced && !start_service(handle)) {
+        if (replaced && !start_and_confirm(handle, wide_target)) {
             ok = 1;
             if(swprintf(retired,4200,L"%ls.old",wide_staged)>0 &&
                !fp_update_replace_file(previous,retired))DeleteFileW(retired);
@@ -317,6 +347,9 @@ int fp_update_run_pending(char *const argv[]) { (void)argv; return 0; }
 void fp_update_cleanup(void) {
     char own[4096];wchar_t directory[4096],pattern[4200];
     if(fp_update_own_path(own,sizeof(own)) || wide(own,directory,4096))return;
+    if (swprintf(pattern, 4200, L"%ls.pending", directory) > 0 &&
+        GetFileAttributesW(pattern) != INVALID_FILE_ATTRIBUTES && fp_update_managed())
+        DeleteFileW(pattern);
     wchar_t *slash=wcsrchr(directory,L'\\');if(!slash)slash=wcsrchr(directory,L'/');
     if(!slash)return;
     slash[1]=0;
@@ -391,6 +424,83 @@ static struct {
     char target[4096];
     char rollback[4240];
 } pending_update;
+
+// exec preserves the PID. A new PID after an unconfirmed start means the
+// supervisor had to restart us. Bind the journal to both exact files and
+// never accept a pathname from the journal, the environment or the network.
+static int trial;
+int fp_update_in_trial(void) { return trial; }
+
+static int trial_record(const char *target, const char *old, long pid, char record[160]) {
+    struct stat a, b;
+    if (lstat(target, &a) || lstat(old, &b) || !S_ISREG(a.st_mode) || !S_ISREG(b.st_mode) ||
+        (a.st_mode & 0022) || (b.st_mode & 0022) ||
+        (a.st_uid != geteuid() && a.st_uid != 0) || (b.st_uid != geteuid() && b.st_uid != 0))
+        return -1;
+    return snprintf(record, 160, "v1 %ld %llu %llu %llu %llu\n", pid,
+                    (unsigned long long)a.st_dev, (unsigned long long)a.st_ino,
+                    (unsigned long long)b.st_dev, (unsigned long long)b.st_ino);
+}
+
+static int record_trial(const char *target, const char *old) {
+    char path[4200], record[160];
+    int n = trial_record(target, old, (long)getpid(), record);
+    if (n <= 0 || n >= 160) return -1;
+    snprintf(path, sizeof(path), "%s.pending", target);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    int ok = write(fd, record, n) == n && !fsync(fd);
+    if (close(fd) || !ok) {
+        unlink(path);
+        return -1;
+    }
+    return 0;
+}
+
+static long read_trial(const char *target, const char *old, const char *path) {
+    char data[161], expected[160];
+    struct stat st;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int safe = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
+               !(st.st_mode & 0077) && st.st_nlink == 1;
+    ssize_t n = safe ? read(fd, data, 160) : -1;
+    close(fd);
+    if (n < 4 || n >= 160 || memcmp(data, "v1 ", 3)) return 0;
+    data[n] = 0;
+    long pid = strtol(data + 3, NULL, 10);
+    if (pid <= 0 || pid > INT_MAX || trial_record(target, old, pid, expected) != n ||
+        memcmp(data, expected, n)) return 0;
+    return pid;
+}
+
+int fp_update_begin_startup(void) {
+    char target[4096], old[4200], path[4200];
+    if (fp_update_own_path(target, sizeof(target))) return 0;
+    snprintf(old, sizeof(old), "%s.old", target);
+    snprintf(path, sizeof(path), "%s.pending", target);
+    long pid = read_trial(target, old, path);
+    if (!pid) return 0;
+    if (pid != getpid() && (!kill((pid_t)pid, 0) || errno != ESRCH)) return 0;
+    trial = 1;
+    return pid != getpid();
+}
+
+int fp_update_restore(char *const argv[]) {
+    char target[4096], old[4200], path[4200];
+    if (!trial || fp_update_own_path(target, sizeof(target))) return -1;
+    snprintf(old, sizeof(old), "%s.old", target);
+    snprintf(path, sizeof(path), "%s.pending", target);
+    if (!read_trial(target, old, path) || rename(old, target)) {
+        fputs("fastp2p: cannot restore the previous executable safely\n", stderr);
+        return -1;
+    }
+    unlink(path);
+    fputs("fastp2p: update did not become ready, restarting the previous build\n", stderr);
+    execv(target, argv);
+    return -1;
+}
+
 static int probe_executable(const char *path, const char *tag) {
     int output[2];
     if (pipe(output))
@@ -407,7 +517,8 @@ static int probe_executable(const char *path, const char *tag) {
             _exit(127);
         if (output[1] != STDOUT_FILENO)
             close(output[1]);
-        char *const arguments[] = {(char *)path, "--release-tag", NULL};
+        char *const arguments[] = {(char *)path, update_profile ? "--check-update-profile" : "--release-tag",
+                                   (char *)update_profile, NULL};
         execv(path, arguments);
         _exit(127);
     }
@@ -586,13 +697,20 @@ int fp_update_swap_files(const char *own, const char *staged, const char *previo
 }
 
 int fp_update_apply(const char *staged, const char *tag, char *error, size_t error_length) {
-    if (pending_update.target[0]) {
+    if (trial || pending_update.target[0]) {
         set_error(error, error_length, "an update is already pending");
         return -1;
     }
     char own[4096], adjacent[4200], previous[4200];
     if (fp_update_own_path(own, sizeof(own))) {
         set_error(error, error_length, "cannot locate the running executable");
+        return -1;
+    }
+    char journal[4200];
+    struct stat existing;
+    snprintf(journal, sizeof(journal), "%s.pending", own);
+    if (!lstat(journal, &existing) || errno != ENOENT) {
+        set_error(error, error_length, "a previous update is still unconfirmed");
         return -1;
     }
     if (prepare_executable(own, staged, adjacent, sizeof(adjacent))) {
@@ -609,6 +727,13 @@ int fp_update_apply(const char *staged, const char *tag, char *error, size_t err
     if (fp_update_swap_files(own, adjacent, previous, pending_update.rollback,
                              sizeof(pending_update.rollback), error, error_length)) {
         unlink(adjacent);
+        return -1;
+    }
+    if (strcmp(previous, pending_update.rollback) || record_trial(own, previous)) {
+        if (rename(pending_update.rollback, own))
+            update_error(error, error_length, "cannot restore the previous executable", errno);
+        else
+            set_error(error, error_length, "cannot protect the update with a startup journal");
         return -1;
     }
     snprintf(pending_update.target, sizeof(pending_update.target), "%s", own);
@@ -631,6 +756,9 @@ int fp_update_run_pending(char *const argv[]) {
     pending_update.target[0] = 0;
     execv(target, argv);
     fprintf(stderr, "fastp2p update start failed: %s\n", strerror(errno));
+    char journal[4200];
+    snprintf(journal, sizeof(journal), "%s.pending", target);
+    unlink(journal);
     if (rename(rollback, target)) {
         fprintf(stderr, "fastp2p update rollback failed: %s\n", strerror(errno));
         execv(rollback, argv);
@@ -647,7 +775,15 @@ void fp_update_cleanup(void) {
     char own[4096],previous[4200],directory[4096];
     if(fp_update_own_path(own,sizeof(own)))return;
     snprintf(previous,sizeof(previous),"%s.old",own);
+    char journal[4200];
+    snprintf(journal, sizeof(journal), "%s.pending", own);
     struct stat metadata;
+    if (trial) {
+        if (read_trial(own, previous, journal) != getpid() || unlink(journal)) return;
+        trial = 0;
+    } else if (!lstat(journal, &metadata) || errno != ENOENT) {
+        return; // Never retire another process's rollback image.
+    }
     if(!lstat(previous,&metadata) && S_ISREG(metadata.st_mode))unlink(previous);
     snprintf(directory,sizeof(directory),"%s",own);
     char *slash=strrchr(directory,'/');if(!slash)return;

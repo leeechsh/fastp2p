@@ -9,6 +9,10 @@ import ssl
 
 p=argparse.ArgumentParser();p.add_argument('--input',required=True);p.add_argument('--output',required=True);args=p.parse_args()
 profile=json.loads(Path(args.input).read_text(encoding='utf-8'))
+legacy = profile.pop('legacy_host', '')
+if legacy != '':
+    assert isinstance(legacy, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', legacy)
+    assert legacy.lower() != profile['host'].lower()
 assert set(profile) in ({'host','port','ca'}, {'host','port','ca','tls_alias'}),'Preset must contain public identity only'
 assert isinstance(profile['host'],str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}',profile['host'])
 assert type(profile['port']) is int and 1<=profile['port']<=65535
@@ -27,6 +31,7 @@ data=json.dumps(profile,separators=(',',':')).encode()+b'\0'
 Path(args.output).write_text('static const unsigned char fastp2p_bootstrap_profile[] = {\n'+
     '\n'.join(','.join(map(str,data[i:i+32]))+',' for i in range(0,len(data),32))+'\n};\n'+
     f'static const char fastp2p_bootstrap_host[] = {json.dumps(profile["host"])};\n'+
+    f'static const char fastp2p_bootstrap_legacy[] = {json.dumps(legacy)};\n'+
     f'static const unsigned fastp2p_bootstrap_port = {profile["port"]};\n'+
     f'static const char fastp2p_bootstrap_ca[] = {json.dumps(profile["ca"])};\n'+
     f'static const char fastp2p_bootstrap_ca_hash[] = "{hashlib.sha256(profile["ca"].encode()).hexdigest()}";\n'+

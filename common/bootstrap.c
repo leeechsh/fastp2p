@@ -5,8 +5,13 @@
 const char *fastp2p_default_gateway(void) { return (const char *)fastp2p_bootstrap_profile; }
 
 const char *fastp2p_builtin_ca(const char *host, unsigned port) {
-    return fastp2p_bootstrap_ca[0] && port == fastp2p_bootstrap_port && !strcmp(host, fastp2p_bootstrap_host)
-               ? fastp2p_bootstrap_ca : NULL;
+    // A legacy profile still verifies its own hostname, port and pinned CA.
+    if (!host || !fastp2p_bootstrap_ca[0] || port != fastp2p_bootstrap_port)
+        return NULL;
+    if (!strcmp(host, fastp2p_bootstrap_host) ||
+        (fastp2p_bootstrap_legacy[0] && !strcmp(host, fastp2p_bootstrap_legacy)))
+        return fastp2p_bootstrap_ca;
+    return NULL;
 }
 
 const char *fastp2p_builtin_ca_hash(void) { return fastp2p_bootstrap_ca_hash; }

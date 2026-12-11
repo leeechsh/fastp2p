@@ -20,6 +20,12 @@ int fp_update_apply(const char *staged, const char *tag, char *error, size_t err
 int fp_update_run_pending(char *const argv[]);
 
 void fp_update_cleanup(void);
+void fp_update_set_profile(const char *path);
+#ifndef _WIN32
+int fp_update_begin_startup(void);
+int fp_update_in_trial(void);
+int fp_update_restore(char *const argv[]);
+#endif
 
 int fp_update_swap(const char *staged, const char *target, const char *service);
 

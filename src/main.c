@@ -3,6 +3,7 @@
 #include "install.h"
 #include "ui_control.h"
 #include "config_sync.h"
+#include "config_internal.h"
 #include "notices.h"
 #include "update.h"
 #include "github_update.h"
@@ -29,6 +30,12 @@ static int was_online;
 static int managed_ui;
 static char **control_argv;
 static int config_start_failed;
+#ifndef _WIN32
+static uint64_t trial_deadline;
+static int trial_expired(void) {
+    return fp_update_in_trial() && op_monotonic_ns() >= trial_deadline;
+}
+#endif
 static uint64_t cleanup_online_since, cleanup_next;
 static void signal_stop(int sig) {
     (void)sig;
@@ -393,6 +400,7 @@ static int client_main(int argc, char **argv) {
         config_start_failed = 1;
     if (rv || fastp2p_runtime_stopping())
         goto done;
+    fp_update_set_profile(managed_config ? config_file : NULL);
     time_t deadline = run_seconds ? time(NULL) + (time_t)run_seconds : 0;
     while (!interrupted && !fastp2p_runtime_stopping() && (!deadline || time(NULL) < deadline) &&
            fastp2p_client_state(client) != FASTP2P_STOPPED) {
@@ -400,6 +408,9 @@ static int client_main(int argc, char **argv) {
             fp_ui_tick(client, 0);
             if (!fp_ui_wanted()) break;
         }
+#ifndef _WIN32
+        if (trial_expired()) { rv = FASTP2P_EIO; break; }
+#endif
         rv = fastp2p_client_step(client, 10);
         if (!persisted_node[0] && fastp2p_client_state(client) == FASTP2P_ONLINE) {
             const char *assigned = fastp2p_client_node(client);
@@ -431,6 +442,7 @@ done:
     if (rv && rv != FP_CONFIG_RELOAD)
         fprintf(stderr, "Client failed (%d): %s\n", rv, fastp2p_client_last_error(client));
     fastp2p_client_destroy(client);
+    fp_update_set_profile(NULL);
     if (rv == FP_CONFIG_RELOAD && fastp2p_runtime_stopping())
         rv = 0;
     if (!managed_ui) fastp2p_runtime_end();
@@ -444,8 +456,11 @@ static int client_loop(int argc,char **argv) {
     do {
         config_start_failed = 0;
         result=client_main(argc,argv);
-    if((config_start_failed || result==FASTP2P_EINVAL) && !interrupted && fp_config_sync_failed())
-        result=FP_CONFIG_RELOAD;
+#ifndef _WIN32
+        if (fp_update_in_trial() && result && result != FP_CONFIG_RELOAD) break;
+#endif
+        if ((config_start_failed || result == FASTP2P_EINVAL) && !interrupted && fp_config_sync_failed())
+            result = FP_CONFIG_RELOAD;
     } while(result==FP_CONFIG_RELOAD && !interrupted && !fastp2p_runtime_stopping());
     fp_config_sync_close();
     return result==FP_CONFIG_RELOAD?0:result==2?2:result?1:0;
@@ -530,13 +545,22 @@ static int service_or_client(int argc, char **argv) {
     control_argv = explicit_control ? argv : NULL;
     managed_ui = 1;
     char *run[] = {argv[0], "run", "--config", (char *)profile, NULL};
+    int failed = 0;
     while (!interrupted && !fastp2p_runtime_stopping()) {
+#ifndef _WIN32
+        if (trial_expired()) { failed = 1; break; }
+#endif
         if (!fp_ui_wanted()) {
             fp_ui_tick(NULL, 1);
             continue;
         }
         persisted_node[0] = 0;
-        (void)client_loop(explicit_control ? 4 : argc, explicit_control ? run : argv);
+        int rc = client_loop(explicit_control ? 4 : argc, explicit_control ? run : argv);
+#ifndef _WIN32
+        if (rc && fp_update_in_trial()) { failed = 1; break; }
+#else
+        (void)rc;
+#endif
         if (fp_ui_wanted() && !interrupted && !fastp2p_runtime_stopping()) {
             fp_ui_failed();
         }
@@ -545,10 +569,24 @@ static int service_or_client(int argc, char **argv) {
     fastp2p_runtime_end();
     managed_ui = 0;
     control_argv = NULL;
-    return 0;
+    return failed;
 }
 
 int main(int argc, char **argv) {
+#ifndef _WIN32
+    if (argc == 3 && !strcmp(argv[1], "--github-fetch"))
+        return fp_github_fetch_child(argv[2]);
+#endif
+    // Candidate probes are offline. Never enroll, write a profile or open a control socket.
+    if (argc == 3 && !strcmp(argv[1], "--check-update-profile")) {
+        json_object *root = fastp2p_profile_read(argv[2]);
+        if (!root) return 1;
+        int invalid = fp_config_validate_json(json_object_to_json_string_ext(root, JSON_C_TO_STRING_PLAIN));
+        json_object_put(root);
+        if (invalid) return 1;
+        puts(*fp_release_tag() ? fp_release_tag() : "development");
+        return 0;
+    }
     fastp2p_console_prepare(argc, argv);
 #if !defined(_WIN32)
     if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--no-service"))) {
@@ -592,5 +630,18 @@ int main(int argc, char **argv) {
         }
         return fastp2p_service_dispatch(path, argc - 1, argv + 1, service_or_client);
     }
+#ifndef _WIN32
+    // Ignore probes, installers and other one-shot commands. Only an actual
+    // client start can consume the trial or recover after a supervisor restart.
+    if (argc == 1 || (argc > 1 && (!strcmp(argv[1], "run") || !strcmp(argv[1], "control") ||
+        !strcmp(argv[1], "--config") || !strcmp(argv[1], "-c") || !strcmp(argv[1], "--background")))) {
+        if (fp_update_begin_startup()) return fp_update_restore(argv) ? 1 : 0;
+        if (fp_update_in_trial()) trial_deadline = op_monotonic_ns() + UINT64_C(90000000000);
+    }
+    int rc = service_or_client(argc, argv);
+    if (rc && !interrupted && fp_update_in_trial()) return fp_update_restore(argv) ? 1 : 0;
+    return rc;
+#else
     return service_or_client(argc, argv);
+#endif
 }

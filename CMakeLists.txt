@@ -251,6 +251,9 @@ if(BUILD_TESTING AND FASTP2P_BUILD_CLI AND UNIX AND NOT ANDROID AND NOT CMAKE_CR
   target_compile_options(test-github-update PRIVATE -UNDEBUG)
   target_link_libraries(test-github-update PRIVATE fastp2p_cli_core)
   add_test(NAME github-update COMMAND test-github-update)
+  add_test(NAME update-startup COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-update-startup.py"
+    $<TARGET_FILE:fastp2p-client> "${FASTP2P_BOOTSTRAP_FILE}")
+  set_tests_properties(update-startup PROPERTIES TIMEOUT 20)
   add_executable(test-direct-listener scripts/test-direct-listener.c)
   target_compile_options(test-direct-listener PRIVATE -UNDEBUG)
   target_link_libraries(test-direct-listener PRIVATE fastp2p_cli_core fastp2p_bootstrap)

@@ -7,6 +7,9 @@ typedef struct fp_github_job fp_github_job;
 const char *fp_release_tag(void);
 const char *fp_release_asset(void);
 int fp_github_enabled(void);
+#ifndef _WIN32
+int fp_github_fetch_child(const char *tag);
+#endif
 int fp_github_newer(const char *target, const char *current);
 int fp_github_order(json_object *order, const char *current);
 fp_github_job *fp_github_start(json_object *order);

@@ -92,7 +92,7 @@ static void check_public_api(void) {
     job.metadata=malloc(FP_MAX_JSON);
     assert(job.metadata && fetch(&job,FP_API,0));
     json_object *o=op_json(job.metadata,job.used);
-    unsigned fields[4];
+    unsigned fields[FP_TAG_FIELDS];
     const char *tag=string_field(o,"tag_name");
     assert(parse_tag(tag,fields));
     json_object *assets=op_get(o,"assets");
@@ -119,9 +119,41 @@ static void check_public_api(void) {
     json_object_put(o);
 }
 
+// The helper path re-execs this test binary. Simulate an interrupted transfer
+// without opening a network connection or writing a core dump.
+static void check_worker_isolation(void) {
+    json_object *order = parse("{\"source\":\"github\",\"tag\":\"" NEW_TAG "\",\"upgradeId\":1}");
+    fp_github_job *job = fp_github_start(order);
+    assert(job);
+    char staged[sizeof(job->staged)];
+    strcpy(staged, job->staged);
+    uint64_t id = 0;
+    const char *failure = NULL;
+    for (int i = 0; i < 500 && !fp_github_finish(&job, &id, &failure); ++i)
+        usleep(10000);
+    assert(!job && id == 1 && failure && !strcmp(failure, "download"));
+    assert(access(staged, F_OK) != 0 && errno == ENOENT);
+    job = fp_github_start(order);
+    assert(job);
+    strcpy(staged, job->staged);
+    fp_github_cancel(&job);
+    assert(!job && access(staged, F_OK) != 0 && errno == ENOENT);
+    json_object_put(order);
+}
+
 int main(int argc,char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--github-fetch")) {
+        assert(!strcmp(argv[2], NEW_TAG));
+        assert(write(STDOUT_FILENO, "partial", 7) == 7);
+        raise(SIGKILL);
+        return 1;
+    }
     if (argc==2 && !strcmp(argv[1],"--live")) { check_public_api();return 0; }
     check_policy();
     check_metadata();
+    if (*fp_release_asset()) {
+        unsetenv("FASTP2P_DISABLE_GITHUB_UPDATE");
+        check_worker_isolation();
+    }
     return 0;
 }

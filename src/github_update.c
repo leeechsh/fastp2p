@@ -12,7 +12,13 @@
 #include <windows.h>
 #include <process.h>
 #else
-#include <pthread.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -117,7 +123,7 @@ struct fp_github_job {
 #ifdef _WIN32
     HANDLE thread;
 #else
-    pthread_t thread;
+    pid_t child;
 #endif
 };
 
@@ -150,10 +156,10 @@ static size_t receive(char *data, size_t size, size_t count, void *opaque) {
     size_t n = size*count;
     if (atomic_load(&job->cancel)) return 0;
     if (job->file) {
-        if (n > job->size-job->used || fwrite(data,1,n,job->file)!=n ||
+        if (job->used > job->size || n > job->size-job->used || fwrite(data,1,n,job->file)!=n ||
             EVP_DigestUpdate(job->hash,data,n)!=1) return 0;
     } else {
-        if (n > FP_MAX_JSON-job->used) return 0;
+        if (job->used > FP_MAX_JSON || n > FP_MAX_JSON-job->used) return 0;
         memcpy(job->metadata+job->used,data,n);
     }
     job->used+=n;
@@ -200,11 +206,19 @@ static int fetch(fp_github_job *job, const char *url, int asset) {
     SET(CURLOPT_URL,url);
     for (int i=0;i<2;++i) {
         long status=0;
-        if (curl_easy_perform(h)!=CURLE_OK || curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK) break;
+        CURLcode result = curl_easy_perform(h);
+        if (result != CURLE_OK || curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) {
+            fprintf(stderr, "fastp2p: release %s transfer failed (curl %d)\n",
+                    asset ? "asset" : "metadata", (int)result);
+            break;
+        }
         if (status==200) {ok=1;break;}
         char *next=NULL;
         if (!asset || i || (status!=302 && status!=307) ||
-            curl_easy_getinfo(h,CURLINFO_REDIRECT_URL,&next)!=CURLE_OK || !allowed_redirect(next)) break;
+            curl_easy_getinfo(h,CURLINFO_REDIRECT_URL,&next)!=CURLE_OK || !allowed_redirect(next)) {
+            fprintf(stderr, "fastp2p: release %s rejected (HTTP %ld)\n", asset ? "asset" : "metadata", status);
+            break;
+        }
         SET(CURLOPT_URL,next);
         // Discard any HTML in the 302 body.
         if (fflush(job->file) || fseek(job->file,0,SEEK_SET) || EVP_DigestInit_ex(job->hash,EVP_sha256(),NULL)!=1) break;
@@ -230,11 +244,21 @@ static const char *download(fp_github_job *job) {
     if (!job->metadata || !fetch(job,FP_API,0)) return "metadata";
     json_object *o=op_json(job->metadata,job->used);
     int valid=o && metadata(job,o);
+    if (!valid) {
+        if (o && json_object_is_type(o, json_type_object) && strcmp(string_field(o, "tag_name"), job->tag))
+            fputs("fastp2p: GitHub Latest differs from requested tag\n", stderr);
+        else
+            fputs("fastp2p: release metadata or platform asset is invalid\n", stderr);
+    }
     if (o) json_object_put(o);
     if (!valid) return "metadata";
     job->used=0;
+#ifdef _WIN32
     if (fp_update_stage_path(job->staged,sizeof(job->staged))) return "apply";
     job->file=fp_update_create(job->staged);
+#else
+    job->file=stdout; // The parent created the private file, never a path supplied by the gateway.
+#endif
     job->hash=EVP_MD_CTX_new();
     if (!job->file || !job->hash || EVP_DigestInit_ex(job->hash,EVP_sha256(),NULL)!=1) return "apply";
     char url[320];
@@ -246,20 +270,88 @@ static const char *download(fp_github_job *job) {
     return verified(job) ? NULL : "verify";
 }
 
-#ifdef _WIN32
-static unsigned __stdcall worker(void *arg)
-#else
-static void *worker(void *arg)
-#endif
-{
-    fp_github_job *job=arg;
+static void run_download(fp_github_job *job) {
     job->failure=download(job);
     if (job->file) fclose(job->file);
     EVP_MD_CTX_free(job->hash);
     free(job->metadata);
-    atomic_store(&job->done,1);
+}
+
+#ifdef _WIN32
+static unsigned __stdcall worker(void *arg) {
+    fp_github_job *job = arg;
+    run_download(job);
+    atomic_store(&job->done, 1);
     return 0;
 }
+#else
+// A fresh process keeps libcurl, OpenSSL and JSON parsing off the tunnel
+// process's heap and the small default pthread stack on static musl builds.
+// Only a dedicated exit code after a successful close AND digest check commits.
+enum { FETCH_VERIFIED = 42, FETCH_METADATA, FETCH_DOWNLOAD, FETCH_VERIFY, FETCH_APPLY };
+
+int fp_github_fetch_child(const char *tag) {
+    if (!fp_github_enabled() || !fp_github_newer(tag, fp_release_tag()) ||
+        curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return FETCH_METADATA;
+    fp_github_job job = {0};
+    snprintf(job.tag, sizeof(job.tag), "%s", tag);
+    run_download(&job);
+    curl_global_cleanup();
+    if (!job.failure) return FETCH_VERIFIED;
+    if (!strcmp(job.failure, "metadata")) return FETCH_METADATA;
+    if (!strcmp(job.failure, "verify")) return FETCH_VERIFY;
+    if (!strcmp(job.failure, "apply")) return FETCH_APPLY;
+    return FETCH_DOWNLOAD;
+}
+
+static int start_child(fp_github_job *job) {
+    char own[4096];
+    if (fp_update_own_path(own, sizeof(own)) ||
+        fp_update_stage_path(job->staged, sizeof(job->staged))) return -1;
+    int fd = open(job->staged, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    long limit = sysconf(_SC_OPEN_MAX);
+    job->child = fork();
+    if (!job->child) {
+        if (dup2(fd, STDOUT_FILENO) < 0) _exit(127);
+        // Do not let the helper keep control sockets, tunnels or locks alive.
+#ifdef SYS_close_range
+        if (syscall(SYS_close_range, 3u, ~0u, 0u) != 0)
+#endif
+        {
+            if (limit < 0) _exit(127);
+            for (long i = 3; i < limit; ++i) close((int)i);
+        }
+        char *const args[] = {own, "--github-fetch", job->tag, NULL};
+        execv(own, args);
+        _exit(127);
+    }
+    close(fd);
+    return job->child < 0 ? -1 : 0;
+}
+
+static int child_done(fp_github_job *job, int cancel) {
+    int status;
+    if (cancel) kill(job->child, SIGKILL);
+    pid_t result;
+    do {
+        result = waitpid(job->child, &status, cancel ? 0 : WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (!result) return 0;
+    job->failure = "download";
+    if (result > 0 && WIFEXITED(status)) {
+        switch (WEXITSTATUS(status)) {
+        case FETCH_VERIFIED: job->failure = NULL; break;
+        case FETCH_METADATA: job->failure = "metadata"; break;
+        case FETCH_VERIFY: job->failure = "verify"; break;
+        case FETCH_APPLY: job->failure = "apply"; break;
+        }
+    } else if (result > 0 && WIFSIGNALED(status) && !cancel) {
+        fprintf(stderr, "fastp2p: release download helper terminated by signal %d\n", WTERMSIG(status));
+    }
+    return 1;
+}
+#endif
 
 fp_github_job *fp_github_start(json_object *order) {
     if (!fp_github_enabled() || !fp_github_order(order,fp_release_tag())) return NULL;
@@ -273,28 +365,37 @@ fp_github_job *fp_github_start(json_object *order) {
     job->thread=(HANDLE)_beginthreadex(NULL,0,worker,job,0,NULL);
     if (!job->thread) { free(job); return NULL; }
 #else
-    if (pthread_create(&job->thread,NULL,worker,job)) { free(job); return NULL; }
+    if (start_child(job)) {
+        fp_update_discard(job->staged);
+        free(job);
+        return NULL;
+    }
 #endif
     return job;
 }
 
-static void join_worker(fp_github_job *job) {
+static int worker_done(fp_github_job *job, int cancel) {
 #ifdef _WIN32
+    if (cancel) atomic_store(&job->cancel, 1);
+    else if (!atomic_load(&job->done)) return 0;
     WaitForSingleObject(job->thread,INFINITE);
     CloseHandle(job->thread);
+    return 1;
 #else
-    pthread_join(job->thread,NULL);
+    return child_done(job, cancel);
 #endif
 }
 
 int fp_github_finish(fp_github_job **slot, uint64_t *id, const char **failure) {
     fp_github_job *job=*slot;
-    if (!job || !atomic_load(&job->done)) return 0;
-    join_worker(job);
+    if (!job || !worker_done(job, 0)) return 0;
     *id=job->id;
     *failure=job->failure;
-    char error[256];
-    if (!*failure && fp_update_apply(job->staged,job->tag,error,sizeof(error))) *failure="apply";
+    char error[256] = {0};
+    if (!*failure && fp_update_apply(job->staged,job->tag,error,sizeof(error))) {
+        fprintf(stderr, "fastp2p: release installation failed: %s\n", error);
+        *failure = "apply";
+    }
     if (*failure) fp_update_discard(job->staged);
     free(job);
     *slot=NULL;
@@ -304,8 +405,7 @@ int fp_github_finish(fp_github_job **slot, uint64_t *id, const char **failure) {
 void fp_github_cancel(fp_github_job **slot) {
     fp_github_job *job=*slot;
     if (!job) return;
-    atomic_store(&job->cancel,1);
-    join_worker(job);
+    worker_done(job, 1);
     fp_update_discard(job->staged);
     free(job);
     *slot=NULL;
