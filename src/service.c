@@ -706,7 +706,13 @@ static int launchd_command(const char *action) {
         if (!launchd_loaded())
             return 0;
         char *argv[] = {"launchctl", "bootout", "system/top.fastp2p", NULL};
-        return spawn(argv, 0);
+        int failed = spawn(argv, 0);
+        /* bootout can return while a connected service is still shutting down.
+           A start in that window kickstarts the dying job instead of loading the
+           new one, and nothing is left running once it goes. */
+        for (int attempt = 0; attempt < 300 && launchd_loaded(); ++attempt)
+            usleep(100000);
+        return failed || launchd_loaded() ? -1 : 0;
     }
     if (!strcmp(action, "start") || !strcmp(action, "restart")) {
         if (!launchd_loaded()) {
