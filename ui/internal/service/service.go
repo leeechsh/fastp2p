@@ -86,7 +86,7 @@ func Inspect() State {
 	s := State{Checked: true, Installed: installed(), Core: Bundled()}
 	if s.Installed {
 		tag := releaseTag(installedBinary())
-		s.InstalledVersion = strings.TrimPrefix(tag, "fastp2p-client-v")
+		s.InstalledVersion = ShortTag(tag)
 		if s.Core != "" {
 			s.Outdated = outdatedWithInstalledTag(s.Core, installedBinary(), tag)
 		}
@@ -112,19 +112,42 @@ func outdatedWithInstalledTag(shipped, current, tag string) bool {
 	return errA == nil && errB == nil && !bytes.Equal(a, b)
 }
 
-var tagRE = regexp.MustCompile(`^fastp2p-client-v(\d{1,9})\.(\d{1,9})\.(\d{1,9})-cslee\.(\d{1,9})$`)
+// Two tag formats order releases: fastp2p-client-vA.B.C-cslee.N names the
+// upstream core and our release number, and every fastpeer-vX.Y.Z comes after
+// all of those.
+var (
+	oldTagRE  = regexp.MustCompile(`^fastp2p-client-v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})-cslee\.([1-9]\d{0,8})$`)
+	peerTagRE = regexp.MustCompile(`^fastpeer-v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$`)
+)
 
-// ParseTag returns the four numbers of a stable release tag, or nil.
+// ParseTag returns five numbers that order stable release tags, the format
+// first, or nil.
 func ParseTag(tag string) []int {
-	m := tagRE.FindStringSubmatch(strings.TrimSpace(tag))
+	tag = strings.TrimSpace(tag)
+	format, m := 0, oldTagRE.FindStringSubmatch(tag)
+	if m == nil {
+		format, m = 1, peerTagRE.FindStringSubmatch(tag)
+	}
 	if m == nil {
 		return nil
 	}
-	v := make([]int, 4)
-	for i := range v {
-		v[i], _ = strconv.Atoi(m[i+1])
+	v := []int{format, 0, 0, 0, 0}
+	for i := 1; i < len(m); i++ {
+		v[i], _ = strconv.Atoi(m[i])
 	}
 	return v
+}
+
+// ShortTag is how the interface names a release: 0.1.1 for FastPeer, and the
+// release number for the older ones.
+func ShortTag(tag string) string {
+	if m := peerTagRE.FindStringSubmatch(tag); m != nil {
+		return strings.TrimPrefix(tag, "fastpeer-v")
+	}
+	if m := oldTagRE.FindStringSubmatch(tag); m != nil {
+		return "旧版 cslee." + m[4]
+	}
+	return tag
 }
 
 // Newer reports whether release a comes after release b.

@@ -136,8 +136,11 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
     version = re.search(r'project\([^\n]+\bVERSION\s+(\d+\.\d+\.\d+)', source).group(1)
     stable = ref_type == 'tag' or explicit_tag is not None
     tag = explicit_tag or (ref if stable else prefix + '-dev-' + run_id + '-' + sha[:7])
-    if stable and not re.fullmatch(re.escape(prefix + '-v' + version) + r'-cslee\.[1-9][0-9]*', tag):
-        raise RuntimeError('Release tag must match the compiled project version')
+    # A FastPeer tag names ui/VERSION at the tagged commit, so every release
+    # bumps it. The old cslee tags name the core's project version.
+    ui_version = subprocess.check_output(['git', 'show', sha + ':ui/VERSION'], text=True).strip()
+    if stable and tag != 'fastpeer-v' + ui_version and not re.fullmatch(re.escape(prefix + '-v' + version) + r'-cslee\.[1-9][0-9]*', tag):
+        raise RuntimeError('Release tag must be fastpeer-v<ui/VERSION> or match the compiled project version')
     if not re.fullmatch(r'[a-z0-9][a-zA-Z0-9._-]{0,100}', tag):
         raise RuntimeError('Invalid release tag')
     if not stable and ref != 'main':

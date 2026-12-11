@@ -11,6 +11,26 @@ umask 077
 fail() { printf 'FastPeer: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
+# tag_key prints five numbers that order release tags, or nothing.
+tag_key() {
+  local n='(0|[1-9][0-9]{0,8})'
+  if [[ "$1" =~ ^fastp2p-client-v$n\.$n\.$n-cslee\.([1-9][0-9]{0,8})$ ]]; then
+    printf '0 %s %s %s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"
+  elif [[ "$1" =~ ^fastpeer-v$n\.$n\.$n$ ]]; then
+    printf '1 %s %s %s 0\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"
+  fi
+}
+
+# tag_newer A B succeeds if release A comes after release B.
+tag_newer() {
+  local a b
+  a=$(tag_key "$1"); b=$(tag_key "$2")
+  [ -n "$a" ] && [ -n "$b" ] || return 1
+  awk -v a="$a" -v b="$b" 'BEGIN { split(a,x," "); split(b,y," ")
+    for (i = 1; i <= 5; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
+    exit 1 }'
+}
+
 usage() {
   cat <<'EOF'
 用法: curl -fsSL '<安装脚本地址>' | bash -s -- [选项]
@@ -176,20 +196,13 @@ main() {
   fi
   as_root "$core" --check-sdwan || fail '这台设备不能创建虚拟网卡（TUN）'
   # Updating the interface to the same core must not interrupt an active tunnel.
-  # Use the old release numbering, independently of the FastPeer version.
+  # Release tags order the cores: fastpeer-vX.Y.Z comes after every
+  # fastp2p-client-vA.B.C-cslee.N.
   local keep_service=0 installed_tag='' installed_core="$dir/fastp2p"
   if [ -x "$installed_core" ]; then
     installed_tag=$("$installed_core" --release-tag 2>/dev/null || true)
-    if [[ "$installed_tag" =~ ^fastp2p-client-v[0-9]+\.[0-9]+\.[0-9]+-cslee\.[0-9]+$ ]]; then
-      local newer=0
-      awk -v a="$installed_tag" -v b="$tag" 'BEGIN {
-        sub(/^fastp2p-client-v/, "", a); sub(/^fastp2p-client-v/, "", b)
-        sub(/-cslee[.]/, ".", a); sub(/-cslee[.]/, ".", b)
-        split(a,x,/[.]/); split(b,y,/[.]/)
-        for(i=1;i<=4;i++) if(x[i]+0 != y[i]+0) exit !(x[i]+0 > y[i]+0)
-        exit 1
-      }' && newer=1
-      if [ "$newer" = 1 ]; then keep_service=1
+    if [ -n "$(tag_key "$installed_tag")" ]; then
+      if tag_newer "$installed_tag" "$tag"; then keep_service=1
       elif [ "$installed_tag" = "$tag" ] && as_root "$ui" status >/dev/null 2>&1; then keep_service=1; fi
     fi
   fi

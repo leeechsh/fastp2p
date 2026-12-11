@@ -19,6 +19,17 @@ static void check_policy(void) {
     assert(!fp_github_newer(NEW_TAG "/evil", FP_RELEASE_TAG));
     assert(!fp_github_newer(NEW_TAG, "development"));
     assert(!fp_github_newer("fastp2p-client-v2.0.204-cslee.010", FP_RELEASE_TAG));
+    /* FastPeer tags come after every old tag and order among themselves. */
+    assert(fp_github_newer("fastpeer-v0.1.1", FP_RELEASE_TAG));
+    assert(fp_github_newer("fastpeer-v0.1.1", "fastp2p-client-v9.9.999-cslee.99"));
+    assert(!fp_github_newer(FP_RELEASE_TAG, "fastpeer-v0.1.1"));
+    assert(fp_github_newer("fastpeer-v0.10.0", "fastpeer-v0.9.9"));
+    assert(!fp_github_newer("fastpeer-v0.1.1", "fastpeer-v0.1.1"));
+    assert(!fp_github_newer("fastpeer-v0.1.1", "fastpeer-v0.2.0"));
+    assert(!fp_github_newer("fastpeer-v0.01.1", FP_RELEASE_TAG));
+    assert(!fp_github_newer("fastpeer-v0.1", FP_RELEASE_TAG));
+    assert(!fp_github_newer("fastpeer-v0.1.1-rc1", FP_RELEASE_TAG));
+    assert(!fp_github_newer("fastpeer-0.1.1", FP_RELEASE_TAG));
     assert(!allowed_redirect("https://release-assets.githubusercontent.com.evil.org/path"));
     assert(!allowed_redirect("https://release-assets.githubusercontent.com@evil.org/path"));
     assert(!allowed_redirect("http://release-assets.githubusercontent.com/path"));

@@ -48,10 +48,12 @@ const char *fp_release_asset(void) {
 #endif
 }
 
-static int parse_tag(const char *p, unsigned fields[4]) {
-    const char *before[] = {"fastp2p-client-v", ".", ".", "-cslee."};
-    if (!p) return 0;
-    for (int i = 0; i < 4; ++i) {
+/* Two tag formats order releases. The old one, fastp2p-client-vA.B.C-cslee.N,
+ * names the upstream version and our release number. FastPeer releases are
+ * fastpeer-vX.Y.Z and come after every old one. fields[0] is the format. */
+#define FP_TAG_FIELDS 5
+static int parse_numbers(const char *p, const char *const *before, int count, unsigned *fields) {
+    for (int i = 0; i < count; ++i) {
         size_t n = strlen(before[i]);
         if (strncmp(p, before[i], n)) return 0;
         p += n;
@@ -63,16 +65,26 @@ static int parse_tag(const char *p, unsigned fields[4]) {
     return !*p;
 }
 
+static int parse_tag(const char *p, unsigned fields[FP_TAG_FIELDS]) {
+    static const char *const old[] = {"fastp2p-client-v", ".", ".", "-cslee."};
+    static const char *const peer[] = {"fastpeer-v", ".", "."};
+    if (!p) return 0;
+    memset(fields, 0, FP_TAG_FIELDS * sizeof *fields);
+    if (parse_numbers(p, old, 4, fields + 1)) return 1;
+    fields[0] = 1;
+    return parse_numbers(p, peer, 3, fields + 1);
+}
+
 int fp_github_newer(const char *target, const char *current) {
-    unsigned a[4], b[4];
+    unsigned a[FP_TAG_FIELDS], b[FP_TAG_FIELDS];
     if (!parse_tag(target, a) || !parse_tag(current, b)) return 0;
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < FP_TAG_FIELDS; ++i)
         if (a[i] != b[i]) return a[i] > b[i];
     return 0;
 }
 
 int fp_github_enabled(void) {
-    unsigned version[4];
+    unsigned version[FP_TAG_FIELDS];
     const char *disabled = getenv("FASTP2P_DISABLE_GITHUB_UPDATE");
     return (!disabled || strcmp(disabled, "1")) && *fp_release_asset() &&
            parse_tag(fp_release_tag(), version) && fp_update_managed();

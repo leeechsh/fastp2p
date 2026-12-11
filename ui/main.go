@@ -225,9 +225,9 @@ func screen(cx *core.Scope, m *model) core.Node {
 		}},
 		core.Text{ContentFunc: func() string {
 			if v := m.svc.Get().InstalledVersion; v != "" {
-				return "FastP2P 后台 · " + v
+				return "后台服务 · " + v
 			}
-			return "FastP2P 后台"
+			return "后台服务"
 		}, Class: "font-semibold"},
 		core.Text{ContentFunc: func() string { return serviceText(m.svc.Get(), m.state.Get()) }},
 		core.View{Class: "flex-row gap-2", Children: []core.Node{

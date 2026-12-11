@@ -25,8 +25,9 @@ def default_server():
 
 def render(tag, checksums):
     """Return (install.sh, install.ps1) for a release with these SHA256SUMS."""
-    if not re.fullmatch(r'fastp2p-client-v\d+\.\d+\.\d+-cslee\.[1-9]\d*', tag):
-        raise ValueError('Expected a versioned cslee client tag')
+    # FastPeer tags name the interface version; the old ones name the core.
+    if tag != f'fastpeer-v{UI_VERSION}' and not re.fullmatch(r'fastp2p-client-v\d+\.\d+\.\d+-cslee\.[1-9]\d*', tag):
+        raise ValueError(f'Expected fastpeer-v{UI_VERSION} or a versioned cslee client tag')
     digests = {}
     for line in checksums.splitlines():
         digest, name = line.split()

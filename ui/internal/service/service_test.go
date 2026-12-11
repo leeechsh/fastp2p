@@ -84,6 +84,19 @@ func TestOutdatedComparesReleases(t *testing.T) {
 	if !outdated(dev, newer) {
 		t.Fatal("development build not compared by content")
 	}
+	peer := ParseTag("fastpeer-v0.1.1")
+	if peer == nil || !Newer(peer, ParseTag("fastp2p-client-v9.9.999-cslee.99")) || Newer(ParseTag("fastp2p-client-v2.0.204-cslee.10"), peer) ||
+		!Newer(ParseTag("fastpeer-v0.10.0"), ParseTag("fastpeer-v0.9.9")) || Newer(peer, peer) {
+		t.Error("fastpeer tags out of order")
+	}
+	for _, bad := range []string{"fastpeer-v0.1", "fastpeer-v01.1.1", "fastpeer-v0.1.1-rc1", "development"} {
+		if ParseTag(bad) != nil {
+			t.Error("accepted", bad)
+		}
+	}
+	if ShortTag("fastpeer-v0.1.1") != "0.1.1" || ShortTag("fastp2p-client-v2.0.204-cslee.8") != "旧版 cslee.8" {
+		t.Error(ShortTag("fastpeer-v0.1.1"), ShortTag("fastp2p-client-v2.0.204-cslee.8"))
+	}
 	if ParseTag("fastp2p-client-v2.0.204") != nil || ParseTag(" fastp2p-client-v1.2.3-cslee.4\n") == nil {
 		t.Fatal("tag parsing")
 	}

@@ -170,12 +170,19 @@ class Installer(unittest.TestCase):
 
     def test_interface_only_preserves_service_and_connection_intent(self):
         self.assertEqual(self.run_script('--token', self.token).returncode, 0)
-        for current in (TAG, 'fastp2p-client-v2.0.204-cslee.12'):
+        # The same or a newer core stays: fastpeer tags come after cslee ones.
+        for current in (TAG, 'fastp2p-client-v2.0.204-cslee.12', 'fastpeer-v0.1.1'):
             (self.dir / 'log').write_text('')
             p = self.run_script('--no-prompt', CORE_TAG=current)
             self.assertEqual(p.returncode, 0, p.stderr)
             for unwanted in ('setup-service', 'ui configure', 'ui connect', 'ui disconnect', 'uninstall'):
                 self.assertNotIn(unwanted, self.read('log'))
+        # An older core, or one with a tag the script cannot read, is replaced.
+        for current in ('fastp2p-client-v2.0.204-cslee.8', 'fastpeer-v0.1', 'development'):
+            (self.dir / 'log').write_text('')
+            p = self.run_script('--no-prompt', CORE_TAG=current)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn('setup-service', self.read('log'), current)
 
     def test_linux_aarch64(self):
         p = self.run_script('--no-prompt', CPU='aarch64')
@@ -275,6 +282,13 @@ class Installer(unittest.TestCase):
                 render(TAG, broken)
         with self.assertRaises(ValueError):
             render('bad', self.sums)
+        # A FastPeer tag must name the interface version in ui/VERSION.
+        version = (Path(__file__).resolve().parents[1] / 'ui' / 'VERSION').read_text().strip()
+        script, _ = render('fastpeer-v' + version, self.sums)
+        self.assertIn("tag='fastpeer-v" + version + "'", script.replace('"', "'"))
+        for wrong in ('fastpeer-v9.9.9', 'fastpeer-v' + version + '.1'):
+            with self.assertRaises(ValueError):
+                render(wrong, self.sums)
 
 
 if __name__ == '__main__':

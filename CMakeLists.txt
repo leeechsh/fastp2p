@@ -137,7 +137,15 @@ if(FASTP2P_BUILD_CLI)
     set(FASTP2P_RELEASE_TAG "$ENV{GITHUB_REF_NAME}")
   endif()
   if(FASTP2P_RELEASE_TAG)
-    if(NOT FASTP2P_RELEASE_TAG MATCHES "^fastp2p-client-v([0-9]+[.][0-9]+[.][0-9]+)-cslee[.][1-9][0-9]*$"
+    # A FastPeer tag must name the version in ui/VERSION, so a release cannot
+    # reuse a number. The old format names the upstream version instead.
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ui/VERSION" FASTPEER_VERSION)
+    string(STRIP "${FASTPEER_VERSION}" FASTPEER_VERSION)
+    if(FASTP2P_RELEASE_TAG MATCHES "^fastpeer-v([0-9]+[.][0-9]+[.][0-9]+)$")
+      if(NOT CMAKE_MATCH_1 STREQUAL FASTPEER_VERSION)
+        message(FATAL_ERROR "Release tag does not match ui/VERSION")
+      endif()
+    elseif(NOT FASTP2P_RELEASE_TAG MATCHES "^fastp2p-client-v([0-9]+[.][0-9]+[.][0-9]+)-cslee[.][1-9][0-9]*$"
        OR NOT CMAKE_MATCH_1 STREQUAL PROJECT_VERSION)
       message(FATAL_ERROR "Release tag does not match project version")
     endif()
