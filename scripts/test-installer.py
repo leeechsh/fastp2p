@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from render_installer import render  # noqa: E402
 
 TAG = 'fastp2p-client-v2.0.204-cslee.9'
+UI_VERSION = (Path(__file__).resolve().parents[1] / 'ui' / 'VERSION').read_text().strip()
 BASE = 'https://github.com/leeechsh/fastp2p/releases/download/' + TAG
 TARGETS = ['macos-arm64', 'macos-x86_64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64']
 CORE = '''#!/bin/sh
@@ -59,7 +60,7 @@ def entry(name, data, mode=0o755):
 def build_packages(out):
     sums = ''
     for target in TARGETS:
-        top = 'fastpeer-0.1.0-' + target
+        top = f'fastpeer-{UI_VERSION}-' + target
         if target.startswith('linux'):
             path = out / (top + '.tar.gz')
             with tarfile.open(path, 'w:gz') as tar:
@@ -142,7 +143,7 @@ class Installer(unittest.TestCase):
     def test_linux_install_with_token(self):
         p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastpeer-0.1.0-linux-x86_64', p.stdout)
+        self.assertIn(f'fastpeer-{UI_VERSION}-linux-x86_64', p.stdout)
         log = self.read('log')
         for want in ('core --check-sdwan', 'core setup-service', 'ui status',
                      'ui configure --server fastpeer.cslee.cc:27183 --token-stdin', 'ui connect --wait 30'):
@@ -188,7 +189,7 @@ class Installer(unittest.TestCase):
     def test_linux_aarch64(self):
         p = self.run_script('--no-prompt', CPU='aarch64')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastpeer-0.1.0-linux-aarch64', p.stdout)
+        self.assertIn(f'fastpeer-{UI_VERSION}-linux-aarch64', p.stdout)
 
     def test_linux_install_without_token(self):
         p = self.run_script()
@@ -217,7 +218,7 @@ class Installer(unittest.TestCase):
     def test_macos_install(self):
         p = self.run_script('--token', self.token, OS='Darwin', CPU='x86_64', APPLE_ARM='1')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastpeer-0.1.0-macos-arm64', p.stdout)  # Rosetta reports x86_64
+        self.assertIn(f'fastpeer-{UI_VERSION}-macos-arm64', p.stdout)  # Rosetta reports x86_64
         app = self.root / 'Applications/FastPeer.app/Contents/MacOS'
         self.assertTrue((app / 'fastpeer').exists())
         # umask 077 must not leak into the installed app: the user runs the tray.
@@ -242,11 +243,11 @@ class Installer(unittest.TestCase):
     def test_macos_intel_without_token(self):
         p = self.run_script('--no-prompt', OS='Darwin', CPU='x86_64')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastpeer-0.1.0-macos-x86_64', p.stdout)
+        self.assertIn(f'fastpeer-{UI_VERSION}-macos-x86_64', p.stdout)
         self.assertIn('打开「设置」', p.stdout)
 
     def test_dry_run_and_local_package(self):
-        p = self.run_script('--dry-run', '--package', str(self.pkgs / 'fastpeer-0.1.0-linux-x86_64.tar.gz'))
+        p = self.run_script('--dry-run', '--package', str(self.pkgs / f'fastpeer-{UI_VERSION}-linux-x86_64.tar.gz'))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('SHA-256 正确', p.stdout)
         self.assertFalse(self.tui())
@@ -256,7 +257,7 @@ class Installer(unittest.TestCase):
         for args, env in [(('--token',), {}), (('--token', '0123456789012345'), {}), (('--bogus',), {}),
                           ((), {'CPU': 'riscv64'}), ((), {'OS': 'FreeBSD'}), ((), {'CONTROL_ABI': '0'})]:
             self.assertNotEqual(self.run_script(*args, **env).returncode, 0, (args, env))
-        p = self.run_script('--token', self.token, '--package', str(self.pkgs / 'fastpeer-0.1.0-linux-aarch64.tar.gz'))
+        p = self.run_script('--token', self.token, '--package', str(self.pkgs / f'fastpeer-{UI_VERSION}-linux-aarch64.tar.gz'))
         self.assertIn('SHA-256 不符', p.stderr)
         self.assertFalse(self.tui())
         self.assertNotIn('setup-service', self.read('log'))
