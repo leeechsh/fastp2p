@@ -1,0 +1,98 @@
+# FastP2P @TAG@ for Windows: background service plus the tray program.
+# Kept ASCII: Windows PowerShell 5 may decode a downloaded script as Windows-1252,
+# where some UTF-8 bytes read as typographic quotes and break parsing.
+# Run in PowerShell opened with "Run as administrator":
+#   & ([scriptblock]::Create((irm '<this script>'))) -Token 1234567890123456
+# Without -Token the script asks; leave it empty and set it later in the tray.
+param(
+    [string]$Token = '',
+    [switch]$NoPrompt,
+    [string]$Package = '',
+    [switch]$DryRun,
+    [switch]$Uninstall,
+    [switch]$Purge
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Fail([string]$Message) { throw "FastP2P: $Message" }
+
+$tag = '@TAG@'
+$base = '@BASE@'
+$expected = '@SHA256@'
+$top = 'fastp2p-gui-windows-x86_64'
+$dir = Join-Path $env:ProgramFiles 'fastp2p'
+$tray = Join-Path $dir 'fastp2p-ui.exe'
+
+if ($Token -and $Token -notmatch '^[1-9][0-9]{15}$') { Fail 'The token is 16 digits and does not start with 0' }
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $DryRun -and -not $admin) { Fail 'Administrator rights are needed: right-click PowerShell, choose "Run as administrator", then run the command again' }
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "Only x86_64 Windows is supported for now; this device is $env:PROCESSOR_ARCHITECTURE" }
+
+function Stop-Tray { Get-Process fastp2p-ui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
+
+if ($Uninstall -or $Purge) {
+    $installed = Join-Path $dir 'fastp2p.exe'
+    if (-not (Test-Path $installed)) { Fail 'FastP2P is not installed' }
+    Stop-Tray
+    if ($Purge) { & $installed uninstall } else { & $installed uninstall --keep-config }
+    if ($LASTEXITCODE) { Fail "Uninstall failed (exit code $LASTEXITCODE)" }
+    Remove-Item -Force -ErrorAction SilentlyContinue $tray
+    if ($Purge) { Write-Host 'Uninstalled. Settings and node identity were deleted.' } else { Write-Host 'Uninstalled. Settings and node identity were kept.' }
+    return
+}
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ('fastp2p-install-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $work | Out-Null
+try {
+    Write-Host "FastP2P $tag - windows-x86_64"
+    $archive = Join-Path $work 'archive.zip'
+    if ($Package) {
+        Copy-Item -LiteralPath $Package -Destination $archive
+    } else {
+        Write-Host "Downloading $top.zip"
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$top.zip" -OutFile $archive
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $expected) {
+        Fail 'SHA-256 mismatch. Refusing to install.'
+    }
+    Expand-Archive -LiteralPath $archive -DestinationPath $work
+    $core = Join-Path $work "$top\fastp2p.exe"
+    $ui = Join-Path $work "$top\fastp2p-ui.exe"
+    if (-not (Test-Path $core) -or -not (Test-Path $ui)) { Fail 'The package is incomplete' }
+    if ((& $core --control-abi) -ne '1') { Fail 'The service program in this package does not support the tray' }
+    Write-Host ((& $core --version) + ' - SHA-256 OK')
+    if ($DryRun) { Write-Host 'Verified. Nothing was changed.'; return }
+
+    if (-not $Token -and -not $NoPrompt -and [Environment]::UserInteractive) {
+        $secure = Read-Host 'Token (16 digits; leave empty to set it later in the tray)' -AsSecureString
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+        if ($plain -and $plain -notmatch '^[1-9][0-9]{15}$') { Fail 'The token is 16 digits and does not start with 0' }
+        $Token = $plain
+    }
+
+    Stop-Tray
+    if ($Token) {
+        # Verifies the token with the built-in gateway before replacing anything, and
+        # keeps the node identity. The token goes in the environment, not on the command line.
+        $env:FASTP2P_INSTALL_TOKEN = $Token
+        try { & $core install --service } finally { Remove-Item Env:FASTP2P_INSTALL_TOKEN -ErrorAction SilentlyContinue }
+        if ($LASTEXITCODE) { Fail "Install failed (exit code $LASTEXITCODE). See $env:SystemRoot\Temp\fastp2p\fastp2p.log" }
+    } else {
+        & $core setup-service
+        if ($LASTEXITCODE) { Fail "The service could not be installed (exit code $LASTEXITCODE)" }
+    }
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Copy-Item -Force -LiteralPath $ui -Destination $tray
+    # Start the tray as the signed-in user, not with this window's administrator rights.
+    Start-Process -FilePath explorer.exe -ArgumentList "`"$tray`""
+
+    Write-Host ''
+    Write-Host 'FastP2P is installed.'
+    Write-Host "  Tray program: $tray (running, in the notification area)"
+    if (-not $Token) { Write-Host '  Set the token and server: click the tray icon and open Settings' }
+    Write-Host '  Uninstall: run the install command again with -Uninstall or -Purge'
+} finally {
+    Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+}

@@ -25,50 +25,71 @@ def digest(path):
             sha.update(chunk)
         return sha.hexdigest()
 
-CLIENT_MUSL_ARCHES = ('x86_64', 'aarch64', 'armv7', 'riscv64', 'mips64el')
+CLIENT_MUSL_ARCHES = ('x86_64', 'aarch64')
 CLIENT_SOURCE_PATHS = (
-    'common', 'src', 'include', 'cmake', 'platform', 'deps.lock.json', 'CMakeLists.txt',
-    'scripts/install.sh.in', 'scripts/render_installer.py',
-    'android/app/src/main', 'android/app/src/androidTest', 'android/jni', 'android/app/build.gradle',
-    'android/build.gradle', 'android/settings.gradle', 'android/gradle.properties', 'android/gradle',
+    'common', 'src', 'include', 'cmake', 'platform', 'deps.lock.json', 'CMakeLists.txt', 'ui',
+    'scripts/install.sh.in', 'scripts/install.ps1.in', 'scripts/render_installer.py',
 )
+GUI_TARGETS = ('macos-arm64', 'macos-x86_64', *(f'linux-{arch}' for arch in CLIENT_MUSL_ARCHES), 'windows-x86_64')
+
+
+def gui_archive(target):
+    return 'fastp2p-gui-' + target + ('.tar.gz' if target.startswith('linux-') else '.zip')
+
+
+# The core inside each interface package is also published on its own under the
+# name the client's self-updater and the gateway already use.
+def core_asset(target):
+    top = 'fastp2p-gui-' + target + '/'
+    if target.startswith('macos-'):
+        return top + 'FastP2P.app/Contents/MacOS/fastp2p', 'fastp2p-' + target
+    if target.startswith('linux-'):
+        return top + 'fastp2p', 'fastp2p-linux-static-' + target.removeprefix('linux-')
+    return top + 'fastp2p.exe', 'fastp2p-' + target + '.exe'
+
 
 KINDS = {
-    'client': ('fastp2p-client', 'CMakeLists.txt', [
-        'fastp2p-sdk-linux-x86_64.tar.gz', 'fastp2p-windows-x86_64.exe',
-        'fastp2p-macos-arm64.tar.gz', 'fastp2p-macos-x86_64.tar.gz',
-        'fastp2p-android.apk',
-        *(f'fastp2p-linux-static-{arch}.tar.gz' for arch in CLIENT_MUSL_ARCHES)])
+    'client': ('fastp2p-client', 'CMakeLists.txt', [gui_archive(t) for t in GUI_TARGETS])
 }
+
+LIMIT = 128 << 20
+
 
 def update_binary(archive, output):
     # Never unpack archive paths on the runner or on a privileged client.
-    name = archive.name.removesuffix('.tar.gz')
-    root = name.removeprefix('fastp2p-') if name.startswith('fastp2p-macos-') else name
-    with tarfile.open(archive, 'r:gz') as package:
-        matches = [m for m in package if m.name == root + '/bin/fastp2p']
-        if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= 128 << 20:
-            raise RuntimeError('Missing or invalid update binary in ' + archive.name)
-        binary = output / name
-        with package.extractfile(matches[0]) as src, binary.open('wb') as dst:
-            shutil.copyfileobj(src, dst)
+    target = archive.name.removeprefix('fastp2p-gui-').removesuffix('.tar.gz').removesuffix('.zip')
+    member, name = core_asset(target)
+    binary = output / name
+    if archive.name.endswith('.tar.gz'):
+        with tarfile.open(archive, 'r:gz') as package:
+            matches = [m for m in package if m.name == member]
+            if len(matches) != 1 or not matches[0].isfile() or not 0 < matches[0].size <= LIMIT:
+                raise RuntimeError('Missing or invalid update binary in ' + archive.name)
+            with package.extractfile(matches[0]) as src, binary.open('wb') as dst:
+                shutil.copyfileobj(src, dst)
+    else:
+        with zipfile.ZipFile(archive) as package:
+            matches = [i for i in package.infolist() if i.filename == member]
+            # Symbolic links in a zip carry the S_IFLNK bit in the external attributes.
+            if (len(matches) != 1 or matches[0].is_dir() or (matches[0].external_attr >> 16) & 0o170000 == 0o120000
+                    or not 0 < matches[0].file_size <= LIMIT):
+                raise RuntimeError('Missing or invalid update binary in ' + archive.name)
+            with package.open(matches[0]) as src, binary.open('wb') as dst:
+                shutil.copyfileobj(src, dst)
     return binary
 
 
-def prepare(kind, incoming, output, without_android=False):
+def prepare(kind, incoming, output):
     output.mkdir(parents=True, exist_ok=True)
     result = []
     for name in KINDS[kind][2]:
-        if without_android and name == 'fastp2p-android.apk':
-            continue
         matches = [p for p in incoming.rglob(name) if p.is_file()]
         if len(matches) != 1 or matches[0].is_symlink() or matches[0].stat().st_size == 0:
             raise RuntimeError('Expected exactly one nonempty CI artifact: ' + name)
         target = output/name
         shutil.copyfile(matches[0], target)
         result.append(target)
-        if name.startswith(('fastp2p-macos-', 'fastp2p-linux-static-')):
-            result.append(update_binary(target, output))
+        result.append(update_binary(target, output))
     checksum = output/'SHA256SUMS.txt'
     with checksum.open('w', encoding='utf-8', newline='\n') as stream:
         for path in sorted(result):
@@ -125,16 +146,17 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
         if subprocess.run(['git','diff','--quiet',sha,tag_sha,'--',*CLIENT_SOURCE_PATHS]).returncode:
             raise RuntimeError('Tag runtime source differs from the tested build')
     arches = '、'.join(CLIENT_MUSL_ARCHES)
-    notes = f'提供 Linux {arches} 静态包、Linux C SDK、Windows EXE 和 macOS 双架构包。'
-    notes += '无扩展名的 macOS 和 Linux 文件供客户端自更新使用，手动安装请使用安装脚本或压缩包。'
-    if any(file.name == 'fastp2p-android.apk' for file in files):
-        notes += '本次发布包含正式签名的 Android APK。'
-    else:
-        notes += 'Android 调试 APK 可从对应的 Actions 运行下载。'
+    notes = (f'界面版安装包：macOS arm64、x86_64 的 FastP2P.app（托盘），Windows x86_64 托盘，'
+             f'Linux {arches} 终端界面。每个包都附带同版本的后台程序。'
+             '`fastp2p-macos-*`、`fastp2p-linux-static-*` 和 `fastp2p-windows-x86_64.exe` 是包里的后台程序，'
+             '供网关推送自动更新，手动安装请用安装脚本。')
 
     body = notes + '\n\n构建提交：`' + sha + '`\n\n[GitHub 构建与测试](https://github.com/' + repository + '/actions/runs/' + run_id + ')\n\n下载后使用 `SHA256SUMS.txt` 校验。专用客户端包含网关地址和公开 CA；账号、接入 Token 和私钥不在发行包中。'
     if stable:
-        body += '\n\nmacOS / Linux 安装（交互输入 Token）\n\n```bash\ncurl -fsSL https://github.com/' + repository + '/releases/download/' + tag + '/install.sh | bash\n```'
+        download = 'https://github.com/' + repository + '/releases/download/' + tag
+        body += ('\n\nmacOS / Linux 安装（在终端询问 Token，可留空稍后设置）\n\n```bash\ncurl -fsSL ' + download +
+                 '/install.sh | bash\n```\n\nWindows 安装（以管理员身份打开 PowerShell）\n\n```powershell\n'
+                 "& ([scriptblock]::Create((irm '" + download + "/install.ps1')))\n```")
     metadata = {'tag_name': tag, 'target_commitish': sha,
                 'name': 'fastp2p Client ' + version + ('' if stable else ' · development ' + run_id),
                 'body': body, 'draft': True, 'prerelease': not stable}
@@ -219,10 +241,8 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--tag')
-    p.add_argument('--without-android', action='store_true',
-                   help='Publish desktop clients only when the Android build is debug')
     args = p.parse_args()
-    files = prepare(args.kind, args.input, args.output, args.without_android)
+    files = prepare(args.kind, args.input, args.output)
     tag = args.tag or (os.environ.get('GITHUB_REF_NAME') if os.environ.get('GITHUB_REF_TYPE') == 'tag' else None)
     if tag:
         from render_installer import render
@@ -230,12 +250,15 @@ def main():
             if asset.suffix in ('', '.exe') and (tag.encode('ascii') + bytes([0])) not in asset.read_bytes():
                 raise RuntimeError('Release tag missing in ' + asset.name)
         manifest = files[-1]
-        installer = args.output / 'install.sh'
-        installer.write_text(render(tag, manifest.read_text()), encoding='utf-8')
-        subprocess.run(['bash', '-n', str(installer)], check=True)
+        shell, powershell = render(tag, manifest.read_text())
+        installers = [args.output / 'install.sh', args.output / 'install.ps1']
+        installers[0].write_text(shell, encoding='utf-8')
+        installers[1].write_text(powershell, encoding='ascii')  # see install.ps1.in
+        subprocess.run(['bash', '-n', str(installers[0])], check=True)
         with manifest.open('a', encoding='utf-8') as stream:
-            stream.write(digest(installer) + '  install.sh\n')
-        files.insert(-1, installer)
+            for installer in installers:
+                stream.write(digest(installer) + '  ' + installer.name + '\n')
+        files[-1:-1] = installers
     if not args.prepare_only:
         publish(args.kind, files, os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_SHA'],
                 os.environ['GITHUB_REF_NAME'], os.environ['GITHUB_REF_TYPE'], os.environ['GITHUB_RUN_ID'],

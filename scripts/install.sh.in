@@ -1,90 +1,252 @@
 #!/usr/bin/env bash
-# For macOS (including Bash 3.2) and Linux. Invoke only after the whole function arrives.
+# FastP2P @TAG@ for macOS and Linux: background service plus the interface
+# (FastP2P.app on macOS, fastp2p-tui on Linux).
+#   curl -fsSL '<this script>' | bash -s -- [--token <16 digits>] [--server host[:port]]
+# Without --token the script asks in the terminal; leave it empty to set it later.
+# Invoke only after the whole function arrives.
 set +x
 set -euo pipefail
 umask 077
 
 fail() { printf 'FastP2P: %s\n' "$*" >&2; exit 1; }
+say() { printf '%s\n' "$*"; }
+
+usage() {
+  cat <<'EOF'
+用法: curl -fsSL '<安装脚本地址>' | bash -s -- [选项]
+  --token <16 位数字>     安装后用这个 Token 登录网关
+  --server <主机[:端口]>  管理服务器（网关），默认 @SERVER@
+  --no-prompt            不在终端询问；没有 Token 时只安装，稍后再配置
+  --no-connect           只保存配置，不连接
+  --package <文件>        使用已下载的安装包，仍校验 SHA-256
+  --dry-run              只下载并校验，不改动系统
+  --uninstall            卸载后台服务和界面，保留配置和节点身份
+  --purge                卸载并删除配置和节点身份
+EOF
+}
 
 main() {
-  local token='' dry_run=0 os arch target member expected actual version binary sudo_cmd=''
-  local tag='@TAG@' client_version='@VERSION@'
-  local base="https://github.com/leeechsh/fastp2p/releases/download/$tag"
-
+  local token='' server='' chosen=0 prompt=1 connect=1 package='' dry_run=0 remove=''
+  local tag='@TAG@' base='@BASE@' default_server='@SERVER@'
+  local root=${FASTP2P_TEST_ROOT:-} sudo_cmd='' user='' actual answer os target expected=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --token) [ "$#" -ge 2 ] && [ -n "$2" ] || fail 'Missing --token value'
-               token=$2; shift 2 ;;
+      --token) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '缺少 --token 的值'; token=$2; shift 2 ;;
+      --server) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '缺少 --server 的值'; server=$2; chosen=1; shift 2 ;;
+      --package) [ "$#" -ge 2 ] && [ -n "$2" ] || fail '缺少 --package 的值'; package=$2; shift 2 ;;
+      --no-prompt) prompt=0; shift ;;
+      --no-connect) connect=0; shift ;;
       --dry-run) dry_run=1; shift ;;
-      --help|-h) echo 'Usage: bash -s -- [--token <16 digits>] [--dry-run]'; return ;;
-      *) fail 'Unknown argument. Use --help.' ;;
+      --uninstall) remove=keep; shift ;;
+      --purge) remove=purge; shift ;;
+      --help|-h) usage; return ;;
+      *) fail "未知参数 $1，用 --help 查看用法" ;;
     esac
   done
-  if [ "$dry_run" = 0 ] && [ -z "$token" ]; then
-    printf 'FastP2P Token: ' >/dev/tty || fail 'Run in a terminal or supply --token'
-    IFS= read -r -s token </dev/tty || fail 'Cannot read token'
-    printf '\n' >/dev/tty
-  fi
-  if [ -n "$token" ] || [ "$dry_run" = 0 ]; then
-    [[ "$token" =~ ^[1-9][0-9]{15}$ ]] || fail 'Expected a 16-digit installation token'
-  fi
-  os=$(uname -s)
+  valid_token() { [[ "$1" =~ ^[1-9][0-9]{15}$ ]]; }
+  [ -z "$token" ] || valid_token "$token" || fail 'Token 需要 16 位数字，首位不能为 0'
+
+  local arch
   arch=$(uname -m)
-  case "$os" in
+  case "$(uname -s)" in
     Darwin)
+      os=macos
+      # Under Rosetta uname reports x86_64 on Apple silicon.
       if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then arch=arm64; fi
-      case "$arch" in arm64|x86_64) ;; *) fail "Unsupported macOS CPU $arch" ;; esac
-      target="macos-$arch"
-      member="$target/bin/fastp2p" ;;
+      case "$arch" in arm64|x86_64) ;; *) fail "不支持的 macOS 处理器 $arch" ;; esac ;;
     Linux)
+      os=linux
       case "$arch" in
-        arm64) arch=aarch64 ;;
-        armv7l|armv8l) arch=armv7 ;;
-        x86_64|aarch64|armv7|riscv64|mips64el) ;;
-        *) fail "Unsupported Linux CPU $arch" ;;
-      esac
-      target="linux-static-$arch"
-      member="fastp2p-$target/bin/fastp2p" ;;
-    *) fail "Unsupported OS $os" ;;
+        x86_64|amd64) arch=x86_64 ;;
+        aarch64|arm64) arch=aarch64 ;;
+        *) fail "暂时没有 $arch 的 Linux 安装包，只支持 x86_64 和 aarch64" ;;
+      esac ;;
+    *) fail "不支持的系统 $(uname -s)。Windows 请使用 PowerShell 安装命令" ;;
   esac
+  target=$os-$arch
   case "$target" in
 @CHECKSUMS@
-    *) fail 'No verified package for this target' ;;
+    *) fail "这个版本没有 $target 的安装包" ;;
   esac
-
-  work=$(mktemp -d /tmp/fastp2p-install.XXXXXXXX) || fail 'Cannot create temporary directory'
-  trap 'rm -rf -- "$work"' EXIT
-  trap 'exit 1' HUP INT TERM
-  printf 'FastP2P %s · %s · connect.cslee.cc:27183\n' "$tag" "$target"
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
-    --max-time 300 -o "$work/archive" "$base/fastp2p-$target.tar.gz"
-  if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum <"$work/archive")
+  local top="fastp2p-gui-$target" archive_name dir="$root/usr/local/fastp2p"
+  local app="$root/Applications/FastP2P.app" cli link="$root/usr/local/bin/fastp2p-tui"
+  if [ "$os" = macos ]; then
+    archive_name=$top.zip
+    cli="$app/Contents/MacOS/fastp2p-ui"
   else
-    actual=$(shasum -a 256 <"$work/archive")
+    archive_name=$top.tar.gz
+    cli="$dir/fastp2p-tui"
   fi
-  [ "${actual%% *}" = "$expected" ] || fail 'SHA-256 mismatch. Refusing to install.'
-  binary="$work/fastp2p"
-  tar -xzOf "$work/archive" "$member" >"$binary"
-  chmod 700 "$binary"
-  version=$("$binary" --version)
-  [[ "$version" = "fastp2p $client_version ABI "* ]] || fail 'Unexpected client version'
-  [ "$("$binary" --installer-abi)" = 2 ] || fail 'Unsupported installer ABI'
-  printf '%s · SHA-256 OK\n' "$version"
-  if [ "$dry_run" = 1 ]; then echo 'Dry run completed. No service changed.'; return; fi
 
   if [ "$EUID" -ne 0 ]; then
-    command -v sudo >/dev/null || fail 'Run as root or install sudo'
-    sudo -v
+    user=$(id -un)
+    [ "$dry_run" = 1 ] || command -v sudo >/dev/null || fail '需要 root 权限：请用 root 运行，或先安装 sudo'
     sudo_cmd=sudo
+  else
+    user=${SUDO_USER:-}
+    [ "$user" != root ] || user=''
   fi
-  $sudo_cmd "$binary" --check-sdwan
-  # Pass the key as data on stdin, never as a sudo argument or a file on disk.
-  printf '%s\n' "$token" | $sudo_cmd /bin/sh -c '
-    IFS= read -r FASTP2P_INSTALL_TOKEN || exit 1
-    export FASTP2P_INSTALL_TOKEN
-    exec "$1" install --service
-  ' fastp2p-install "$binary"
+  as_root() { if [ -n "$sudo_cmd" ]; then sudo "$@"; else "$@"; fi; }
+  # The tray belongs to the person at the desktop, not to root.
+  as_user() { if [ "$EUID" -eq 0 ] && [ -n "$user" ]; then sudo -u "$user" "$@"; else "$@"; fi; }
+  quit_tray() { [ "$os" = macos ] || return 0; as_user pkill -x fastp2p-ui >/dev/null 2>&1 || true; }
+
+  if [ -n "$remove" ]; then
+    [ -x "$dir/fastp2p" ] || fail '没有找到已安装的 FastP2P'
+    say '卸载 FastP2P 需要管理员权限。'
+    quit_tray
+    if [ "$remove" = keep ]; then as_root "$dir/fastp2p" uninstall --keep-config
+    else as_root "$dir/fastp2p" uninstall; fi
+    if [ "$os" = macos ]; then as_root rm -rf "$app"
+    else as_root rm -f "$cli" "$link"; fi
+    if [ "$remove" = keep ]; then say '已卸载，配置和节点身份保留在 /etc/fastp2p。'
+    else say '已卸载，配置和节点身份已删除。'; fi
+    return
+  fi
+
+  # The programs run from here, so skip directories mounted noexec.
+  local tmp
+  for tmp in "${TMPDIR:-/tmp}" /var/tmp "$HOME"; do
+    [ -d "$tmp" ] && [ -w "$tmp" ] || continue
+    command -v findmnt >/dev/null 2>&1 && findmnt -no OPTIONS -T "$tmp" 2>/dev/null | tr ',' '\n' | grep -qx noexec && continue
+    break
+  done
+  work=$(mktemp -d "${tmp%/}/fastp2p-install.XXXXXXXX") || fail '无法创建临时目录'
+  trap 'rm -rf -- "$work"' EXIT
+  trap 'exit 1' HUP INT TERM
+  say "FastP2P $tag · $target"
+  if [ -n "$package" ]; then
+    cp -- "$package" "$work/archive" || fail "无法读取 $package"
+  else
+    say "下载 $archive_name"
+    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
+      --max-time 300 -o "$work/archive" "$base/$archive_name" || fail '下载失败'
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum <"$work/archive")
+  else actual=$(shasum -a 256 <"$work/archive"); fi
+  [ "${actual%% *}" = "$expected" ] || fail 'SHA-256 不符，拒绝安装'
+  local core ui
+  if [ "$os" = macos ]; then
+    command -v unzip >/dev/null || fail '需要 unzip'
+    unzip -q "$work/archive" "$top/FastP2P.app/*" -d "$work" || fail '安装包不完整'
+    core="$work/$top/FastP2P.app/Contents/MacOS/fastp2p"
+    ui="$work/$top/FastP2P.app/Contents/MacOS/fastp2p-ui"
+  else
+    tar -xzf "$work/archive" -C "$work" "$top/fastp2p" "$top/fastp2p-tui" || fail '安装包不完整'
+    core="$work/$top/fastp2p"
+    ui="$work/$top/fastp2p-tui"
+  fi
+  [ -f "$core" ] && [ -f "$ui" ] || fail '安装包不完整'
+  chmod 755 "$core" "$ui"
+  "$core" --version >/dev/null 2>&1 || fail "无法运行解压出的程序，请检查 $tmp 是否允许执行，或用 TMPDIR 指定其他目录"
+  [ "$("$core" --control-abi 2>/dev/null)" = 1 ] || fail '安装包里的后台程序不支持界面'
+  say "$("$core" --version) · SHA-256 正确"
+  if [ "$dry_run" = 1 ]; then say '校验完成，没有改动系统。'; return; fi
+
+  # Ask before sudo, so everything is typed at once. The script itself arrives on
+  # stdin, so the questions go to the terminal.
+  if [ -z "$token" ] && [ "$prompt" = 1 ] && { : </dev/tty; } 2>/dev/null; then
+    printf '管理服务器 [%s]: ' "${server:-$default_server}" >/dev/tty
+    IFS= read -r answer </dev/tty || answer=''
+    [ -z "$answer" ] || { server=$answer; chosen=1; }
+    while :; do
+      printf 'Token（16 位数字，留空稍后设置）: ' >/dev/tty
+      IFS= read -r -s token </dev/tty || token=''
+      printf '\n' >/dev/tty
+      [ -z "$token" ] || valid_token "$token" && break
+      printf 'Token 需要 16 位数字，首位不能为 0\n' >/dev/tty
+    done
+  fi
+  [ -n "$server" ] || server=$default_server
+  local address=$server
+  case "$address" in *:*) ;; *) address=$address:27183 ;; esac
+
+  if [ -n "$sudo_cmd" ]; then
+    say '安装后台服务需要管理员权限，用来创建虚拟网卡和注册系统服务。'
+    sudo -v || fail '没有获得管理员权限，什么都没有改动'
+  fi
+  as_root "$core" --check-sdwan || fail '这台设备不能创建虚拟网卡（TUN）'
+  local joined=0
+  if [ "$os" = macos ]; then
+    # Members of the admin group may use the control socket.
+    quit_tray
+    as_root rm -rf "$app"
+    as_root mkdir -p "$(dirname "$app")"
+    as_root cp -R "$work/$top/FastP2P.app" "$app"
+    as_root chown -R 0:0 "$app" 2>/dev/null || true
+    as_root "$app/Contents/MacOS/fastp2p" setup-service || fail '后台服务安装失败'
+  else
+    # Members of the group fastp2p may use fastp2p-tui without sudo. The service
+    # gives the control socket to this group when it starts, so create it first.
+    if ! getent group fastp2p >/dev/null 2>&1; then
+      as_root groupadd --system fastp2p 2>/dev/null || as_root addgroup -S fastp2p 2>/dev/null ||
+        say '提示：无法创建用户组 fastp2p，普通用户需要用 sudo 运行 fastp2p-tui'
+    fi
+    as_root install -d -m 755 "$dir" "$root/usr/local/bin"
+    as_root install -m 755 "$ui" "$cli"
+    as_root ln -sfn /usr/local/fastp2p/fastp2p-tui "$link"
+    as_root "$core" setup-service || fail '后台服务安装失败'
+    if [ -n "$user" ] && getent group fastp2p >/dev/null 2>&1 && ! id -nG "$user" | tr ' ' '\n' | grep -qx fastp2p; then
+      if as_root usermod -aG fastp2p "$user" 2>/dev/null || as_root addgroup "$user" fastp2p 2>/dev/null; then joined=1; fi
+    fi
+  fi
+
+  local ready=0 i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if as_root "$cli" status >/dev/null 2>&1; then ready=1; break; fi
+    sleep 1
+  done
+  if [ "$ready" = 0 ]; then
+    if [ "$os" = macos ]; then fail '后台服务没有响应，请查看 /var/log/fastp2p 或运行 sudo launchctl print system/top.fastp2p'
+    else fail '后台服务没有响应，请用 sudo journalctl -u fastp2p-client 查看日志'; fi
+  fi
+
+  # The service refuses configuration changes while it is connected, and after an
+  # update it reconnects with the saved settings. Keep those unless asked otherwise.
+  local configured=0 current
+  current=$(as_root "$cli" status 2>/dev/null || true)
+  local saved=1
+  printf '%s\n' "$current" | grep -q '尚未设置服务器和 Token' && saved=0
+  if [ -z "$token" ] && [ "$saved" = 1 ] && { [ "$chosen" = 0 ] || printf '%s\n' "$current" | grep -qxF "网关：$address"; }; then
+    configured=1
+    say '沿用已保存的服务器和 Token。'
+  elif [ -n "$token" ]; then
+    as_root "$cli" disconnect >/dev/null 2>&1 || true
+    printf '%s\n' "$token" | as_root "$cli" configure --server "$server" --token-stdin || fail '保存配置失败'
+    configured=1
+  else
+    as_root "$cli" disconnect >/dev/null 2>&1 || true
+    if as_root "$cli" configure --server "$server" --token-stdin </dev/null >/dev/null 2>&1; then
+      configured=1 # a token for this gateway was saved before
+    elif [ "$saved" = 1 ]; then
+      say "没有 $address 的 Token，保留原来的配置。"
+      as_root "$cli" connect --wait 0 >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ "$configured" = 1 ] && [ "$connect" = 1 ]; then
+    as_root "$cli" connect --wait 30 || say '后台会继续重试，稍后在界面里查看。'
+  fi
+
+  say ''
+  say 'FastP2P 已安装。'
+  if [ "$os" = macos ]; then
+    # Opening the app on an unconfigured service shows its settings window.
+    as_user open "$app" >/dev/null 2>&1 || true
+    say '  托盘程序：          /Applications/FastP2P.app（已打开，在菜单栏）'
+    [ "$configured" = 1 ] || say '  设置 Token 和服务器：点菜单栏图标，打开「设置」填写'
+  else
+    say '  打开终端界面：      fastp2p-tui'
+    say '  查看状态：          fastp2p-tui status'
+    if [ "$configured" = 0 ]; then
+      say '  设置 Token 和服务器：在界面里填写，或运行'
+      say "                      sudo fastp2p-tui configure --server $server"
+      say '                      sudo fastp2p-tui connect'
+    fi
+    if [ "$joined" = 1 ]; then
+      say "  已把 $user 加入用户组 fastp2p。重新登录后无需 sudo；在此之前请在命令前加 sudo。"
+    fi
+  fi
+  say '  卸载：              重新运行安装命令，并加上 --uninstall 或 --purge'
 }
 
 main "$@"

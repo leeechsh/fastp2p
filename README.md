@@ -18,42 +18,62 @@
 
 * **现网 NAT / CGNAT 穿透**：支持 IPv4/IPv6 双栈、UDP/TCP 独立 NAT 映射与过滤探测、多出口 CGNAT 分片采样与梳状扫射、对称 NAT（NAT4）生日悖论与步进交叉打洞及背景端口漂移补偿。
 
-* **全平台覆盖**：官方 Release 提供 Windows、Linux（含 OpenWrt / ImmortalWrt 静态版本）、macOS 与 Android 客户端，同时提供 C SDK（见 `include/fastp2p.h` 与 `examples/embed.c`）。
+* **桌面与服务器**：Release 提供 macOS（arm64、x86_64）和 Windows x86_64 的托盘版，以及 Linux x86_64、aarch64 的终端界面版，都附带同版本的后台服务。Android、OpenWrt 和其他架构仍可从源码构建，Release 不再提供（C SDK 见 `include/fastp2p.h` 与 `examples/embed.c`）。
+
+## 托盘与终端界面
+
+[Go + NSGo 界面](ui/README.md)提供服务器与 Token 配置、连接和断开，以及本机可见对端的链路状态。macOS 和 Windows 是托盘程序，Linux 是终端界面。
 
 ## 安装与运行
 
 ### macOS 与 Linux
 
-在终端运行对应命令。脚本会提示输入 Token，输入时不回显。可先把末尾的 `bash` 换成 `bash -s -- --dry-run`，只下载、校验并读取版本，不申请管理员权限。
+在终端运行对应命令。脚本会询问 Token，输入时不回显，也可以留空，之后在界面里设置。把末尾的 `bash` 换成 `bash -s -- --dry-run`，就只下载和校验，不申请管理员权限。
 
 ```bash
-# macOS 13+（Apple Silicon、Intel）
+# macOS 13+（Apple Silicon、Intel）：安装 /Applications/FastP2P.app 和后台服务，并打开托盘
 curl -fsSL 'https://connect.cslee.cc/macos/install' | bash
 
-# Linux（x86_64、aarch64、armv7、riscv64、mips64el）
+# Linux（x86_64、aarch64，需要 systemd）：安装 fastp2p-tui 和后台服务
 curl -fsSL 'https://connect.cslee.cc/linux/install' | bash
 ```
 
-也支持传参。请把占位符换成 16 位数字。命令行参数可能被 shell 历史和进程列表记录。
+也可以直接传入 Token。请把占位符换成 16 位数字。命令行参数可能被 shell 历史和进程列表记录。
 
 ```bash
 curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位接入Token>'
 ```
 
-两个入口提供同一份 Bash 脚本，按本机架构从本仓库的指定 Release 下载客户端，检查 SHA-256、版本和安装接口。需要 Bash、curl、tar、sha256sum 或 shasum，以及 root 或 sudo。Linux 还需要 iproute2、TUN 和相应权限。
+两个入口是同一份脚本（Release 里的 `install.sh`）。它按本机系统和架构下载界面安装包，核对写在脚本里的 SHA-256，再用 sudo 安装：注册后台服务，保留已有配置和节点身份，有 Token 时保存并连接。需要 Bash、curl、sudo，以及 shasum 或 sha256sum；macOS 还要 unzip，Linux 还要 tar、iproute2 和 TUN。其他选项见 [界面说明](ui/README.md#一键安装)。
 
-客户端会验证网关证书和 Token，随后安装系统服务。已有安装会切换到本分支的网关并重启服务，操作前先备份 `/etc/fastp2p/`，避免通过唯一的远程管理链路执行。客户端登录后仍需在网关中分配组网 IP。保留配置卸载可运行 `sudo /usr/local/fastp2p/fastp2p --uninstall --keep-config`。
+客户端登录后仍需在网关中分配组网 IP。卸载并保留配置：在安装命令后加 `--uninstall`，加 `--purge` 则一并删除配置。
 
-### Windows 与 Android
+### Windows
 
-- Windows x64 从 Release 下载 `fastp2p-windows-x86_64.exe`，对照 `SHA256SUMS.txt` 校验后，在管理员 PowerShell 中运行 `.\fastp2p-windows-x86_64.exe --install <16位接入Token>`，替换整个占位符。
-- Android 支持 arm64-v8a 和 x86_64。未配置发布签名时，从成功的 Actions 运行下载 `android-debug` 用于测试，调试包不放入正式 Release。
+以管理员身份打开 PowerShell，运行：
+
+```powershell
+& ([scriptblock]::Create((irm 'https://connect.cslee.cc/windows/install'))) -Token '<16位接入Token>'
+```
+
+脚本（Release 里的 `install.ps1`）下载 `fastp2p-gui-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 构建和发布
 
 `build.yml` 支持手动选分支构建。发布需推送匹配客户端版本的标签 `fastp2p-client-vX.Y.Z-cslee.N`，其中 N 从 1 递增。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。分支构建不发布。
 
-所有平台通过后，发布任务生成 `install.sh` 和 `SHA256SUMS.txt` 并核对 GitHub 的文件摘要。域名入口使用经验证的固定版本，发布后单独更新。若需构建签名 APK，同时配置仓库 Secrets `FASTP2P_ANDROID_KEYSTORE_BASE64` 和 `FASTP2P_ANDROID_KEYSTORE_PASSWORD`。不要将接入 Token 或网关私钥放入 CI。
+每个平台的任务先编译后台程序并测试，再编译界面并用 `ui/scripts/package.py` 打包。所有平台通过后，发布任务上传：
+
+| 文件 | 用途 |
+| --- | --- |
+| `fastp2p-gui-macos-{arm64,x86_64}.zip` | FastP2P.app，内含后台程序 |
+| `fastp2p-gui-windows-x86_64.zip` | 托盘 `fastp2p-ui.exe` 和 `fastp2p.exe` |
+| `fastp2p-gui-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastp2p-tui` 和静态链接的 `fastp2p` |
+| `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
+| `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
+| `SHA256SUMS.txt` | 所有文件的摘要 |
+
+域名入口使用经验证的固定版本，发布后单独更新。不要将接入 Token 或网关私钥放入 CI。
 
 **配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
 
@@ -61,11 +81,11 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 
 正式版 CLI 支持管理员在网关的“客户端更新”页面选择设备、确认重启后通知升级。客户端自行查询 [固定仓库的最新正式版](https://github.com/leeechsh/fastp2p/releases/latest)，仅接受与通知完全一致、且比当前标签更新的版本。按主版本、次版本、补丁和 cslee 编号逐项比较。用 `fastp2p --release-tag` 查看完整标签。普通本地构建显示 `development`，不接受远程更新。可在客户端服务环境中设置 `FASTP2P_DISABLE_GITHUB_UPDATE=1` 并重启服务以停用。
 
-- macOS arm64、x86_64 和 Linux x86_64、aarch64、armv7 硬浮点、riscv64、mips64el 使用独立可执行文件。Windows x64 仅支持已安装的 fastp2p 系统服务。Android 和嵌入式 SDK 不接受此指令。旧客户端需先手动升级一次。
+- 支持 macOS arm64、x86_64，Linux x86_64、aarch64，以及已安装为系统服务的 Windows x64。更新只替换后台程序，界面在下次打开时发现后台程序比附带的新，不会提示降级。armv7、riscv64、mips64el 等平台的 Release 已不再提供文件，网关页面会显示“最新版没有这个平台的文件”。Android 和嵌入式 SDK 不接受此指令。
 - 客户端使用公共 TLS 信任链访问 GitHub API、GitHub 下载地址和发行文件 CDN，无需网关代下载。Linux 需安装系统 CA 证书。网络受限、API 限流或查不到对应文件时拒绝升级。每台客户端最多同时下载一份，发起后有 60 秒冷却。
 - 安装前核对 GitHub API 中的文件大小和 SHA-256，拒绝额外的下载地址、摘要、脚本和降级指令。文件通过校验后再运行其 `--release-tag` 核对目标版本。校验依赖 GitHub 的发布权限和构建流程，未使用独立的离线签名密钥。
 - 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 在启动新程序的 `exec` 调用失败时尝试恢复旧文件。Windows 由服务更新助手完成替换和启动检查。进程已经启动但连接不上网关时，需要手动排查，不能依靠自动回退。
-- GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从已有压缩包中提取固定路径的常规文件，附加到 Release 并写入 `SHA256SUMS.txt`，保留原安装包。发布前检查每个自更新文件是否包含目标标签。
+- GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从界面安装包中提取固定路径的常规文件，以原来的文件名附加到 Release，并检查每个文件都包含目标标签。
 
 ### 公网打洞使用哪个网络出口？
 

@@ -1,32 +1,59 @@
 #!/usr/bin/env python3
-"""Pin the verified release digests into a standalone Bash installer."""
+"""Pin the verified release digests into the macOS/Linux and Windows installers."""
+import json
 import re
 import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+REPOSITORY = 'leeechsh/fastp2p'
+PACKAGE = re.compile(r'fastp2p-gui-((?:macos-(?:arm64|x86_64))|(?:linux-(?:x86_64|aarch64))|windows-x86_64)'
+                     r'\.(?:zip|tar\.gz)')
+REQUIRED = {'macos-arm64', 'macos-x86_64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64'}
+
+
+def default_server():
+    gateway = json.loads((HERE.parent / 'common' / 'bootstrap.json').read_text(encoding='utf-8'))
+    host, port = gateway['host'], int(gateway['port'])
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', host) or not 0 < port < 65536:
+        raise ValueError('Unexpected built-in gateway')
+    return f'{host}:{port}'
+
 
 def render(tag, checksums):
-    match = re.fullmatch(r'fastp2p-client-v(\d+\.\d+\.\d+)-cslee\.[1-9]\d*', tag)
-    if not match:
-        raise ValueError("Expected a versioned cslee client tag")
-    cases = {}
+    """Return (install.sh, install.ps1) for a release with these SHA256SUMS."""
+    if not re.fullmatch(r'fastp2p-client-v\d+\.\d+\.\d+-cslee\.[1-9]\d*', tag):
+        raise ValueError('Expected a versioned cslee client tag')
+    digests = {}
     for line in checksums.splitlines():
         digest, name = line.split()
         if not re.fullmatch(r'[a-f0-9]{64}', digest):
-            raise ValueError("Invalid SHA-256")
-        package = re.fullmatch(r'fastp2p-(macos-(?:arm64|x86_64)|linux-static-[a-z0-9_]+)\.tar\.gz', name)
+            raise ValueError('Invalid SHA-256')
+        package = PACKAGE.fullmatch(name)
         if package:
             target = package.group(1)
-            if target in cases:
-                raise ValueError("Duplicate package: " + name)
-            cases[target] = f'    {target}) expected={digest} ;;'
-    if not {'macos-arm64', 'macos-x86_64', 'linux-static-x86_64', 'linux-static-aarch64'} <= cases.keys():
-        raise ValueError("Incomplete release")
-    template = Path(__file__).with_name('install.sh.in').read_text(encoding='utf-8')
-    return (template.replace('@TAG@', tag).replace('@VERSION@', match.group(1))
-            .replace('@CHECKSUMS@', '\n'.join(sorted(cases.values()))))
+            if target in digests:
+                raise ValueError('Duplicate package: ' + name)
+            digests[target] = digest
+    if not REQUIRED <= digests.keys():
+        raise ValueError('Incomplete release')
+    base = f'https://github.com/{REPOSITORY}/releases/download/{tag}'
+    cases = '\n'.join(f'    {t}) expected={d} ;;' for t, d in sorted(digests.items()) if not t.startswith('windows'))
+    shell = (HERE / 'install.sh.in').read_text(encoding='utf-8')
+    shell = (shell.replace('@TAG@', tag).replace('@BASE@', base).replace('@SERVER@', default_server())
+             .replace('@CHECKSUMS@', cases))
+    powershell = (HERE / 'install.ps1.in').read_text(encoding='utf-8')
+    powershell = (powershell.replace('@TAG@', tag).replace('@BASE@', base)
+                  .replace('@SHA256@', digests['windows-x86_64']))
+    for text in (shell, powershell):
+        if re.search(r'@[A-Z0-9]+@', text):
+            raise ValueError('Unrendered placeholder')
+    powershell.encode('ascii')
+    return shell, powershell
 
 
 if __name__ == '__main__':
     tag, manifest, destination = sys.argv[1:]
-    Path(destination).write_text(render(tag, Path(manifest).read_text()), encoding='utf-8')
+    shell, powershell = render(tag, Path(manifest).read_text())
+    Path(destination, 'install.sh').write_text(shell, encoding='utf-8')
+    Path(destination, 'install.ps1').write_text(powershell, encoding='ascii')

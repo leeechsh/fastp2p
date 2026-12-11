@@ -1,102 +1,248 @@
-"""Run the released Bash entry point without network access, real keys or services."""
+#!/usr/bin/env python3
+"""Run the released installers with stand-in programs: no network, root or real service."""
 import hashlib
 import io
 import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
-from render_installer import render
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from render_installer import render  # noqa: E402
 
-TAG = 'fastp2p-client-v2.0.203-cslee.2'
-TARGETS = ['macos-arm64', 'macos-x86_64', 'linux-static-x86_64',
-           'linux-static-aarch64', 'linux-static-riscv64', 'linux-static-mips64el',
-           'linux-static-armv7']
-STUB = b"""#!/bin/sh
-set -eu
+TAG = 'fastp2p-client-v2.0.204-cslee.9'
+BASE = 'https://github.com/leeechsh/fastp2p/releases/download/' + TAG
+TARGETS = ['macos-arm64', 'macos-x86_64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64']
+CORE = '''#!/bin/sh
+echo "core $*" >>"$FIXTURE/log"
 case "$1" in
-  --version) echo 'fastp2p 2.0.203 ABI 1' ;;
-  --installer-abi) echo 2 ;;
+  --version) echo 'fastp2p 2.0.204 ABI 1' ;;
+  --control-abi) echo "${CONTROL_ABI:-1}" ;;
   --check-sdwan) exit 0 ;;
-  install)
-    [ "$#" -eq 2 ] && [ "$2" = --service ] || exit 4
-    [ "$FASTP2P_INSTALL_TOKEN" = "$TEST_KEY" ] || exit 5
-    touch "$FIXTURE/installed" ;;
+  setup-service) touch "$FIXTURE/service"; mkdir -p "$FASTP2P_TEST_ROOT/usr/local/fastp2p"
+                 cp "$0" "$FASTP2P_TEST_ROOT/usr/local/fastp2p/fastp2p" ;;
+  uninstall) rm -f "$FIXTURE/service" "$FASTP2P_TEST_ROOT/usr/local/fastp2p/fastp2p" ;;
   *) exit 3 ;;
 esac
-"""
+'''
+UI = '''#!/bin/sh
+echo "ui $*" >>"$FIXTURE/log"
+case "$1" in
+  status)
+    [ -e "$FIXTURE/service" ] || exit 1
+    if [ -e "$FIXTURE/current" ]; then echo "网关：$(cat "$FIXTURE/current")"
+    else echo '配置：尚未设置服务器和 Token'; fi ;;
+  disconnect) ;;
+  configure)
+    IFS= read -r token || token=''
+    if [ -n "$token" ]; then echo "$token" >"$FIXTURE/token"
+    else [ -e "$FIXTURE/saved-$3" ] || exit 1; fi
+    case "$3" in *:*) echo "$3" ;; *) echo "$3:27183" ;; esac >"$FIXTURE/current" ;;
+  connect) echo 'online' ;;
+  *) exit 3 ;;
+esac
+'''
+
+
+def entry(name, data, mode=0o755):
+    info = tarfile.TarInfo(name)
+    info.size, info.mode = len(data), mode
+    return info, io.BytesIO(data)
+
+
+def build_packages(out):
+    sums = ''
+    for target in TARGETS:
+        top = 'fastp2p-gui-' + target
+        if target.startswith('linux'):
+            path = out / (top + '.tar.gz')
+            with tarfile.open(path, 'w:gz') as tar:
+                tar.addfile(*entry(top + '/fastp2p', CORE.encode()))
+                tar.addfile(*entry(top + '/fastp2p-tui', UI.encode()))
+        else:
+            path = out / (top + '.zip')
+            with zipfile.ZipFile(path, 'w') as z:
+                if target.startswith('macos'):
+                    names = {top + '/FastP2P.app/Contents/MacOS/fastp2p': CORE,
+                             top + '/FastP2P.app/Contents/MacOS/fastp2p-ui': UI,
+                             top + '/FastP2P.app/Contents/Info.plist': '<plist/>'}
+                else:
+                    names = {top + '/fastp2p.exe': 'MZ', top + '/fastp2p-ui.exe': 'MZ'}
+                for name, text in names.items():
+                    info = zipfile.ZipInfo(name)
+                    info.external_attr = 0o755 << 16
+                    z.writestr(info, text)
+        sums += hashlib.sha256(path.read_bytes()).hexdigest() + '  ' + path.name + '\n'
+    return sums
 
 
 class Installer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.pkgs = Path(cls.tmp.name)
+        cls.sums = build_packages(cls.pkgs)
+        cls.script, cls.ps1 = render(TAG, cls.sums)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
-        self.key = str(10**15 + secrets.randbelow(9 * 10**15))
-        self.manifest = ''
-        for target in TARGETS:
-            archive = self.root / f'fastp2p-{target}.tar.gz'
-            name = target if target.startswith('macos') else 'fastp2p-' + target
-            with tarfile.open(archive, 'w:gz') as tar:
-                entry = tarfile.TarInfo(f'{name}/bin/fastp2p')
-                entry.size = len(STUB)
-                tar.addfile(entry, io.BytesIO(STUB))
-            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-            self.manifest += f'{digest}  {archive.name}\n'
-        self.script = render(TAG, self.manifest)
-        self.stub('uname', 'if [ "$1" = -s ]; then echo "$OS"; else echo "$CPU"; fi')
-        self.stub('sysctl', 'echo "$APPLE_ARM"')
-        self.stub('sudo', '[ "$1" = -v ] || exec "$@"')
-        self.stub('curl', '''
-while [ "$1" != -o ]; do shift; done
-[ "$3" = "https://github.com/leeechsh/fastp2p/releases/download/$TAG/fastp2p-$TARGET.tar.gz" ]
-cp "$FIXTURE/fastp2p-$TARGET.tar.gz" "$2"
-''')
+        self.dir = Path(tmp.name)
+        self.root = self.dir / 'root'
+        self.root.mkdir()
+        self.bin = self.dir / 'bin'
+        self.bin.mkdir()
+        self.token = str(10**15 + secrets.randbelow(9 * 10**15))
+        self.stub('uname', 'if [ "$1" = -s ]; then echo "${OS:-Linux}"; else echo "${CPU:-x86_64}"; fi')
+        self.stub('sysctl', 'echo "${APPLE_ARM:-0}"')
+        self.stub('sudo', 'echo "sudo $*" >>"$FIXTURE/sudo"; [ "$1" = -v ] && exit 0\n'
+                          '[ "$1" = -u ] && shift 2\nexec "$@"')
+        self.stub('curl', f'while [ "$1" != -o ]; do shift; done\n'
+                          f'case "$3" in {BASE}/*) ;; *) exit 22 ;; esac\n'
+                          f'cp "{self.pkgs}/${{3##*/}}" "$2"')
+        self.stub('getent', '[ -e "$FIXTURE/group" ]')
+        self.stub('groupadd', 'touch "$FIXTURE/group"')
+        self.stub('usermod', 'echo "$*" >>"$FIXTURE/usermod"')
+        self.stub('id', 'case "$1" in -un) echo alice ;; -nG) echo alice staff ;; *) exit 1 ;; esac')
+        self.stub('open', 'echo "open $*" >>"$FIXTURE/log"')
+        self.stub('pkill', 'echo "pkill $*" >>"$FIXTURE/log"; exit 1')
+        self.stub('chown', 'exit 0')
 
-    def stub(self, name, script):
-        path = self.root / name
-        path.write_text('#!/bin/sh\nset -eu\n' + script + '\n')
-        path.chmod(0o700)
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+        path.chmod(0o755)
 
-    def invoke(self, *args, target='macos-arm64', cpu='arm64', apple='0'):
-        env = dict(os.environ, FIXTURE=str(self.root), TEST_KEY=self.key, TARGET=target,
-                   OS='Darwin' if target.startswith('macos') else 'Linux', CPU=cpu,
-                   TAG=TAG, APPLE_ARM=apple, PATH=str(self.root) + os.pathsep + os.environ['PATH'])
-        p = subprocess.run(['/bin/bash', '-s', '--', *args], env=env, input=self.script,
-                           text=True, capture_output=True, timeout=10)
-        self.assertNotIn(self.key, p.stdout + p.stderr)
+    def run_script(self, *args, **env):
+        e = dict(os.environ, FIXTURE=str(self.dir), FASTP2P_TEST_ROOT=str(self.root),
+                 PATH=f'{self.bin}{os.pathsep}{os.environ["PATH"]}', **env)
+        # start_new_session: no controlling terminal, as under curl | bash in CI.
+        p = subprocess.run(['/bin/bash', '-s', '--', *args], input=self.script, env=e, text=True,
+                           capture_output=True, timeout=60, start_new_session=True)
+        self.assertNotIn(self.token, p.stdout + p.stderr)
         return p
 
-    def test_archives(self):
-        for target in TARGETS:
-            cpu = target.split('-')[-1]
-            if cpu == 'armv7':
-                cpu = 'armv7l'
-            p = self.invoke('--dry-run', target=target, cpu=cpu)
-            self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.invoke('--dry-run', cpu='x86_64', apple='1').returncode, 0)
-        self.assertFalse((self.root / 'installed').exists())
+    def read(self, name):
+        path = self.dir / name
+        return path.read_text() if path.exists() else ''
 
-    def test_install(self):
-        p = self.invoke('--token', self.key)
+    def tui(self):
+        return (self.root / 'usr/local/fastp2p/fastp2p-tui').exists()
+
+    def test_linux_install_with_token(self):
+        p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertTrue((self.root / 'installed').exists())
+        self.assertIn('fastp2p-gui-linux-x86_64', p.stdout)
+        log = self.read('log')
+        for want in ('core --check-sdwan', 'core setup-service', 'ui status',
+                     'ui configure --server connect.cslee.cc:27183 --token-stdin', 'ui connect --wait 30'):
+            self.assertIn(want, log)
+        self.assertEqual(self.read('token').strip(), self.token)
+        self.assertNotIn(self.token, self.read('sudo'))  # never a sudo argument
+        self.assertTrue(self.tui())
+        self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastp2p-tui'), '/usr/local/fastp2p/fastp2p-tui')
+        self.assertIn('-aG fastp2p alice', self.read('usermod'))
+
+    def test_linux_aarch64(self):
+        p = self.run_script('--no-prompt', CPU='aarch64')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('fastp2p-gui-linux-aarch64', p.stdout)
+
+    def test_linux_install_without_token(self):
+        p = self.run_script()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(self.tui())
+        self.assertNotIn('ui connect', self.read('log'))
+        self.assertIn('sudo fastp2p-tui configure --server connect.cslee.cc:27183', p.stdout)
+
+    def test_reinstall_keeps_settings(self):
+        self.assertEqual(self.run_script('--token', self.token, '--server', 'vpn.example.test').returncode, 0)
+        (self.dir / 'log').write_text('')
+        p = self.run_script('--no-prompt')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('沿用已保存', p.stdout)
+        self.assertNotIn('configure', self.read('log'))
+        self.assertNotIn('disconnect', self.read('log'))
+        p = self.run_script('--server', 'other.example.test', '--no-prompt')  # no token for it
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('保留原来的配置', p.stdout)
+        self.assertEqual(self.read('current').strip(), 'vpn.example.test:27183')
+        (self.dir / 'log').write_text('')
+        self.assertEqual(self.run_script('--token', self.token).returncode, 0)
+        log = self.read('log')
+        self.assertLess(log.index('ui disconnect'), log.index('ui configure'))
+
+    def test_macos_install(self):
+        p = self.run_script('--token', self.token, OS='Darwin', CPU='x86_64', APPLE_ARM='1')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('fastp2p-gui-macos-arm64', p.stdout)  # Rosetta reports x86_64
+        app = self.root / 'Applications/FastP2P.app/Contents/MacOS'
+        self.assertTrue((app / 'fastp2p-ui').exists())
+        log = self.read('log')
+        self.assertIn('pkill -x fastp2p-ui', log)
+        self.assertIn('core setup-service', log)
+        self.assertIn('ui configure --server connect.cslee.cc:27183 --token-stdin', log)
+        self.assertIn(f'open {self.root}/Applications/FastP2P.app', log)
+        self.assertFalse(self.tui())
+        self.assertEqual(self.read('usermod'), '')
+        p = self.run_script('--uninstall', OS='Darwin', CPU='arm64')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse((self.root / 'Applications/FastP2P.app').exists())
+        self.assertIn('core uninstall --keep-config', self.read('log'))
+
+    def test_macos_intel_without_token(self):
+        p = self.run_script('--no-prompt', OS='Darwin', CPU='x86_64')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('fastp2p-gui-macos-x86_64', p.stdout)
+        self.assertIn('打开「设置」', p.stdout)
+
+    def test_dry_run_and_local_package(self):
+        p = self.run_script('--dry-run', '--package', str(self.pkgs / 'fastp2p-gui-linux-x86_64.tar.gz'))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('SHA-256 正确', p.stdout)
+        self.assertFalse(self.tui())
+        self.assertEqual(self.read('sudo'), '')
 
     def test_rejections(self):
-        for args in [('--token',), ('--token', 'invalid'), ('--bad-option',)]:
-            self.assertNotEqual(self.invoke(*args).returncode, 0)
-        self.assertNotEqual(self.invoke('--dry-run', cpu='unknown').returncode, 0)
-        (self.root / 'fastp2p-macos-arm64.tar.gz').write_bytes(b'corrupt')
-        p = self.invoke('--token', self.key)
-        self.assertNotEqual(p.returncode, 0)
-        self.assertIn('SHA-256 mismatch', p.stderr)
-        self.assertFalse((self.root / 'installed').exists())
-        for tag, manifest in [(TAG, ''), (TAG, self.manifest * 2), ('bad', self.manifest)]:
+        for args, env in [(('--token',), {}), (('--token', '0123456789012345'), {}), (('--bogus',), {}),
+                          ((), {'CPU': 'riscv64'}), ((), {'OS': 'FreeBSD'}), ((), {'CONTROL_ABI': '0'})]:
+            self.assertNotEqual(self.run_script(*args, **env).returncode, 0, (args, env))
+        p = self.run_script('--token', self.token, '--package', str(self.pkgs / 'fastp2p-gui-linux-aarch64.tar.gz'))
+        self.assertIn('SHA-256 不符', p.stderr)
+        self.assertFalse(self.tui())
+        self.assertNotIn('setup-service', self.read('log'))
+
+    def test_uninstall(self):
+        self.assertEqual(self.run_script('--no-prompt').returncode, 0)
+        p = self.run_script('--uninstall')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('core uninstall --keep-config', self.read('log'))
+        self.assertFalse(self.tui())
+        self.assertEqual(self.run_script('--no-prompt').returncode, 0)
+        self.assertEqual(self.run_script('--purge').returncode, 0)
+        self.assertIn('core uninstall\n', self.read('log'))
+
+    def test_render(self):
+        self.assertIn(BASE, self.script)
+        self.assertIn(BASE, self.ps1)
+        windows = next(l.split()[0] for l in self.sums.splitlines() if 'windows' in l)
+        self.assertIn(f"$expected = '{windows}'", self.ps1)
+        self.ps1.encode('ascii')
+        subprocess.run(['bash', '-n'], input=self.script, text=True, check=True)
+        for broken in ('', self.sums * 2, '\n'.join(l for l in self.sums.splitlines() if 'aarch64' not in l)):
             with self.assertRaises(ValueError):
-                render(tag, manifest)
+                render(TAG, broken)
+        with self.assertRaises(ValueError):
+            render('bad', self.sums)
 
 
 if __name__ == '__main__':
