@@ -197,6 +197,16 @@ jobs:
           if ($info.ProductName -ne 'FastPeer' -or $info.ProductVersion -ne $version) { throw 'Incorrect FastPeer PE metadata' }
           & build/windows/fastp2p.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@v4
+        with:
+          name: fastpeer-windows-x86_64
+          path: dist
+      - name: Verify packaged tray installer on Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/test-windows-installer.ps1
+      - name: Verify packaged tray installer on PowerShell 7
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1
       - name: Windows installer orders release tags
         shell: pwsh
         run: |

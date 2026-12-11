@@ -38,6 +38,42 @@ function Compare-TagKey($A, $B) {
 
 function Fail([string]$Message) { throw "FastPeer: $Message" }
 
+# This is a Windows GUI executable. Use explicit pipes and wait for the
+# process itself on Windows PowerShell 5.1 and PowerShell 7 alike.
+function Invoke-Core([string]$Path, [string]$Command, [string]$InstallToken = '') {
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Path
+    $info.Arguments = $Command
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.EnvironmentVariables.Remove('FASTP2P_INSTALL_TOKEN')
+    if ($InstallToken) { $info.EnvironmentVariables['FASTP2P_INSTALL_TOKEN'] = $InstallToken }
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $info
+    try {
+        if (-not $proc.Start()) { Fail "Could not start fastp2p.exe $Command" }
+        $proc.StandardInput.Close()
+        # Drain both pipes concurrently. Do not print logs or credentials.
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        $proc.WaitForExit()
+        $text = $stdout.GetAwaiter().GetResult().Trim()
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($proc.ExitCode -ne 0) {
+            Fail "fastp2p.exe $Command failed (exit code $($proc.ExitCode)). Check Windows security history and the service log."
+        }
+        if ($Command.StartsWith('--') -and -not $text) {
+            Fail "fastp2p.exe $Command returned no output (exit code 0)."
+        }
+        return $text
+    } finally {
+        $proc.Dispose()
+    }
+}
+
 $tag = '@TAG@'
 $base = '@BASE@'
 $expected = '@SHA256@'
@@ -77,8 +113,8 @@ if ($Uninstall -or $Purge) {
     $installed = Join-Path $dir 'fastp2p.exe'
     if (-not (Test-Path $installed)) { Fail 'FastP2P is not installed' }
     Stop-Tray
-    if ($Purge) { & $installed uninstall } else { & $installed uninstall --keep-config }
-    if ($LASTEXITCODE) { Fail "Uninstall failed (exit code $LASTEXITCODE)" }
+    if ($Purge) { [void](Invoke-Core $installed 'uninstall') }
+    else { [void](Invoke-Core $installed 'uninstall --keep-config') }
     Remove-Item -Force -ErrorAction SilentlyContinue $tray, $legacyTray
     if ($Purge) { Write-Host 'Uninstalled. Settings and node identity were deleted.' } else { Write-Host 'Uninstalled. Settings and node identity were kept.' }
     return
@@ -102,8 +138,9 @@ try {
     $core = Join-Path $work "$top\fastp2p.exe"
     $ui = Join-Path $work "$top\fastpeer.exe"
     if (-not (Test-Path $core) -or -not (Test-Path $ui)) { Fail 'The package is incomplete' }
-    if ((& $core --control-abi) -ne '1') { Fail 'The service program in this package does not support the tray' }
-    Write-Host ((& $core --version) + ' - SHA-256 OK')
+    $abi = Invoke-Core $core '--control-abi'
+    if ($abi -cne '1') { Fail 'Unsupported control ABI. This tray requires ABI 1.' }
+    Write-Host ((Invoke-Core $core '--version') + ' - SHA-256 OK')
     if ($DryRun) { Write-Host 'Verified. Nothing was changed.'; return }
 
     if (-not $Token -and -not $NoPrompt -and [Environment]::UserInteractive) {
@@ -116,7 +153,7 @@ try {
     $installed = Join-Path $dir 'fastp2p.exe'
     $keepService = $false
     if (Test-Path -LiteralPath $installed) {
-        $currentTag = & $installed --release-tag
+        $currentTag = Invoke-Core $installed '--release-tag'
         $current = Get-TagKey $currentTag
         if ($current) {
             $order = Compare-TagKey $current (Get-TagKey $tag)
@@ -129,12 +166,9 @@ try {
     if ($Token) {
         # Verifies the token with the built-in gateway before replacing anything, and
         # keeps the node identity. The token goes in the environment, not on the command line.
-        $env:FASTP2P_INSTALL_TOKEN = $Token
-        try { & $core install --service } finally { Remove-Item Env:FASTP2P_INSTALL_TOKEN -ErrorAction SilentlyContinue }
-        if ($LASTEXITCODE) { Fail "Install failed (exit code $LASTEXITCODE). See $env:SystemRoot\Temp\fastp2p\fastp2p.log" }
+        [void](Invoke-Core $core 'install --service' $Token)
     } elseif (-not $keepService) {
-        & $core setup-service
-        if ($LASTEXITCODE) { Fail "The service could not be installed (exit code $LASTEXITCODE)" }
+        [void](Invoke-Core $core 'setup-service')
     }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -Force -LiteralPath $ui -Destination $tray
