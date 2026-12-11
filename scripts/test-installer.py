@@ -145,7 +145,7 @@ class Installer(unittest.TestCase):
         self.assertIn('fastpeer-0.1.0-linux-x86_64', p.stdout)
         log = self.read('log')
         for want in ('core --check-sdwan', 'core setup-service', 'ui status',
-                     'ui configure --server connect.cslee.cc:27183 --token-stdin', 'ui connect --wait 30'):
+                     'ui configure --server fastpeer.cslee.cc:27183 --token-stdin', 'ui connect --wait 30'):
             self.assertIn(want, log)
         self.assertEqual(self.read('token').strip(), self.token)
         self.assertNotIn(self.token, self.read('sudo'))  # never a sudo argument
@@ -195,7 +195,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(self.tui())
         self.assertNotIn('ui connect', self.read('log'))
-        self.assertIn('sudo fastpeer configure --server connect.cslee.cc:27183', p.stdout)
+        self.assertIn('sudo fastpeer configure --server fastpeer.cslee.cc:27183', p.stdout)
 
     def test_reinstall_keeps_settings(self):
         self.assertEqual(self.run_script('--token', self.token, '--server', 'vpn.example.test').returncode, 0)
@@ -230,7 +230,7 @@ class Installer(unittest.TestCase):
         log = self.read('log')
         self.assertIn('pkill -x fastpeer', log)
         self.assertIn('core setup-service', log)
-        self.assertIn('ui configure --server connect.cslee.cc:27183 --token-stdin', log)
+        self.assertIn('ui configure --server fastpeer.cslee.cc:27183 --token-stdin', log)
         self.assertIn(f'open {self.root}/Applications/FastPeer.app', log)
         self.assertFalse(self.tui())
         self.assertEqual(self.read('usermod'), '')

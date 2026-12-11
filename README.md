@@ -2,7 +2,7 @@
 
 桌面托盘和 Linux 终端界面统一称为 **FastPeer**，首版为 **0.1.0**。后台仍为 FastP2P，服务名称、配置目录和自动更新标签保持兼容。
 
-这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `connect.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
+这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `fastpeer.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
 
 [下载客户端](https://github.com/leeechsh/fastp2p/releases/latest) · [查看构建](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
 
@@ -34,16 +34,16 @@
 
 ```bash
 # macOS 13+（Apple Silicon、Intel）：安装 /Applications/FastPeer.app 和后台服务，并打开托盘
-curl -fsSL 'https://connect.cslee.cc/macos/install' | bash
+curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash
 
 # Linux（x86_64、aarch64，需要 systemd）：安装 fastpeer 和后台服务
-curl -fsSL 'https://connect.cslee.cc/linux/install' | bash
+curl -fsSL 'https://fastpeer.cslee.cc/linux/install' | bash
 ```
 
 也可以直接传入 Token。请把占位符换成 16 位数字。命令行参数可能被 shell 历史和进程列表记录。
 
 ```bash
-curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位接入Token>'
+curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16位接入Token>'
 ```
 
 两个入口是同一份脚本（Release 里的 `install.sh`）。它按本机系统和架构下载界面安装包，核对写在脚本里的 SHA-256，再用 sudo 安装：注册后台服务，保留已有配置和节点身份，有 Token 时保存并连接。需要 Bash、curl、sudo，以及 shasum 或 sha256sum；macOS 还要 unzip，Linux 还要 tar、iproute2 和 TUN。其他选项见 [界面说明](ui/README.md#一键安装)。
@@ -55,7 +55,7 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 以管理员身份打开 PowerShell，运行：
 
 ```powershell
-& ([scriptblock]::Create((irm 'https://connect.cslee.cc/windows/install'))) -Token '<16位接入Token>'
+& ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
 脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.0-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
