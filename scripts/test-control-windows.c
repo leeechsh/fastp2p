@@ -115,6 +115,8 @@ static json_object *ask(const char *path, const char *op) {
 }
 static void claim_as(const char *path, int ok, const char *error) {
     json_object *r = ask(path, "claim");
+    if (json_object_get_boolean(get(r, "ok")) != ok || (error && !strstr(str(r, "error"), error)))
+        fprintf(stderr, "unexpected claim reply: %s\n", json_object_to_json_string(r));
     assert(json_object_get_boolean(get(r, "ok")) == ok);
     if (error)
         assert(strstr(str(r, "error"), error));

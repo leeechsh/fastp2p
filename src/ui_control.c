@@ -400,12 +400,17 @@ static PSID peer_sid(op_socket fd, DWORD *pid) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id), token = NULL;
     if (!process)
         return NULL;
-    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    /* TOKEN_USER holds a pointer: an unaligned byte buffer fails with
+     * ERROR_NOACCESS. */
+    union {
+        TOKEN_USER user;
+        BYTE raw[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    } buffer;
     DWORD size = 0;
     PSID copy = NULL;
     if (OpenProcessToken(process, TOKEN_QUERY, &token) &&
-        GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) {
-        PSID sid = ((TOKEN_USER *)buffer)->User.Sid;
+        GetTokenInformation(token, TokenUser, &buffer, sizeof(buffer), &size)) {
+        PSID sid = buffer.user.User.Sid;
         DWORD length = GetLengthSid(sid);
         if (IsValidSid(sid) && !IsWellKnownSid(sid, WinLocalSystemSid) &&
             !IsWellKnownSid(sid, WinLocalServiceSid) && !IsWellKnownSid(sid, WinNetworkServiceSid) &&
