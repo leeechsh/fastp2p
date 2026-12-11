@@ -14,9 +14,9 @@ export FASTP2P_UI_SOCKET
 # Never start or stop the installed system service. A retained lock also lets
 # the core recover a stale socket left by a crash.
 core="$base/fastp2p"
-[ -x "$core" ] || core="$base/FastP2P.app/Contents/MacOS/fastp2p"
+[ -x "$core" ] || core="$base/FastPeer.app/Contents/MacOS/fastp2p"
 nohup "$core" control --config "$state/profile" --socket "$FASTP2P_UI_SOCKET" </dev/null >>"$state/service.log" 2>&1 &
 case "$(uname -s)" in
-    Darwin) exec "$base/FastP2P.app/Contents/MacOS/fastp2p-ui" ;;
-    Linux) exec "$base/fastp2p-tui" ;;
+    Darwin) exec "$base/FastPeer.app/Contents/MacOS/fastpeer" ;;
+    Linux) exec "$base/fastpeer" ;;
 esac

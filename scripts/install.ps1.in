@@ -1,4 +1,4 @@
-# FastP2P @TAG@ for Windows: background service plus the tray program.
+# FastPeer @UIVERSION@ (core @TAG@) for Windows: background service plus the tray program.
 # Kept ASCII: Windows PowerShell 5 may decode a downloaded script as Windows-1252,
 # where some UTF-8 bytes read as typographic quotes and break parsing.
 # Run in PowerShell opened with "Run as administrator":
@@ -15,14 +15,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-function Fail([string]$Message) { throw "FastP2P: $Message" }
+function Fail([string]$Message) { throw "FastPeer: $Message" }
 
 $tag = '@TAG@'
 $base = '@BASE@'
 $expected = '@SHA256@'
-$top = 'fastp2p-gui-windows-x86_64'
+$top = 'fastpeer-@UIVERSION@-windows-x86_64'
 $dir = Join-Path $env:ProgramFiles 'fastp2p'
-$tray = Join-Path $dir 'fastp2p-ui.exe'
+$tray = Join-Path $dir 'fastpeer.exe'
 
 if ($Token -and $Token -notmatch '^[1-9][0-9]{15}$') { Fail 'The token is 16 digits and does not start with 0' }
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -30,7 +30,27 @@ $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
 if (-not $DryRun -and -not $admin) { Fail 'Administrator rights are needed: right-click PowerShell, choose "Run as administrator", then run the command again' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { Fail "Only x86_64 Windows is supported for now; this device is $env:PROCESSOR_ARCHITECTURE" }
 
-function Stop-Tray { Get-Process fastp2p-ui -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
+$legacyTray = Join-Path $dir 'fastp2p-ui.exe'
+function Stop-Tray {
+    Get-Process -Name fastpeer,fastp2p-ui -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -in @($tray, $legacyTray) } | Stop-Process -Force
+}
+function Update-LoginEntry {
+    # Only migrate the exact NSGo login command registered for the old tray.
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $approved = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+    foreach ($name in @('top.fastp2p.control', 'fastp2p-ui')) {
+        $cmd = Get-ItemPropertyValue -LiteralPath $run -Name $name -ErrorAction SilentlyContinue
+        if ($cmd -notin @("`"$legacyTray`" --nsgo-launched-at-login", "$legacyTray --nsgo-launched-at-login")) { continue }
+        $dest = if ($name -eq 'fastp2p-ui') { 'fastpeer' } else { $name }
+        Set-ItemProperty -LiteralPath $run -Name $dest -Value "`"$tray`" --nsgo-launched-at-login"
+        if ($dest -ne $name) {
+            $flags = Get-ItemPropertyValue -LiteralPath $approved -Name $name -ErrorAction SilentlyContinue
+            if ($null -ne $flags) { Set-ItemProperty -LiteralPath $approved -Name $dest -Value $flags }
+            Remove-ItemProperty -LiteralPath $run -Name $name
+        }
+    }
+}
 
 if ($Uninstall -or $Purge) {
     $installed = Join-Path $dir 'fastp2p.exe'
@@ -38,7 +58,7 @@ if ($Uninstall -or $Purge) {
     Stop-Tray
     if ($Purge) { & $installed uninstall } else { & $installed uninstall --keep-config }
     if ($LASTEXITCODE) { Fail "Uninstall failed (exit code $LASTEXITCODE)" }
-    Remove-Item -Force -ErrorAction SilentlyContinue $tray
+    Remove-Item -Force -ErrorAction SilentlyContinue $tray, $legacyTray
     if ($Purge) { Write-Host 'Uninstalled. Settings and node identity were deleted.' } else { Write-Host 'Uninstalled. Settings and node identity were kept.' }
     return
 }
@@ -46,7 +66,7 @@ if ($Uninstall -or $Purge) {
 $work = Join-Path ([IO.Path]::GetTempPath()) ('fastp2p-install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
-    Write-Host "FastP2P $tag - windows-x86_64"
+    Write-Host "FastPeer @UIVERSION@ - windows-x86_64"
     $archive = Join-Path $work 'archive.zip'
     if ($Package) {
         Copy-Item -LiteralPath $Package -Destination $archive
@@ -59,7 +79,7 @@ try {
     }
     Expand-Archive -LiteralPath $archive -DestinationPath $work
     $core = Join-Path $work "$top\fastp2p.exe"
-    $ui = Join-Path $work "$top\fastp2p-ui.exe"
+    $ui = Join-Path $work "$top\fastpeer.exe"
     if (-not (Test-Path $core) -or -not (Test-Path $ui)) { Fail 'The package is incomplete' }
     if ((& $core --control-abi) -ne '1') { Fail 'The service program in this package does not support the tray' }
     Write-Host ((& $core --version) + ' - SHA-256 OK')
@@ -72,6 +92,18 @@ try {
         $Token = $plain
     }
 
+    $installed = Join-Path $dir 'fastp2p.exe'
+    $keepService = $false
+    if (Test-Path -LiteralPath $installed) {
+        $currentTag = & $installed --release-tag
+        if ($currentTag -match '^fastp2p-client-v(\d+\.\d+\.\d+)-cslee\.(\d+)$') {
+            $current = [version]("$($Matches[1]).$($Matches[2])")
+            $targetVersion = [version]($tag.Replace('fastp2p-client-v', '').Replace('-cslee.', '.'))
+            $service = Get-Service -Name fastp2p -ErrorAction SilentlyContinue
+            $keepService = $current -gt $targetVersion -or ($current -eq $targetVersion -and $service.Status -eq 'Running')
+            if ($current -gt $targetVersion -and $Token) { Fail 'A newer core is installed. Leave the token empty and configure it in FastPeer.' }
+        }
+    }
     Stop-Tray
     if ($Token) {
         # Verifies the token with the built-in gateway before replacing anything, and
@@ -79,17 +111,19 @@ try {
         $env:FASTP2P_INSTALL_TOKEN = $Token
         try { & $core install --service } finally { Remove-Item Env:FASTP2P_INSTALL_TOKEN -ErrorAction SilentlyContinue }
         if ($LASTEXITCODE) { Fail "Install failed (exit code $LASTEXITCODE). See $env:SystemRoot\Temp\fastp2p\fastp2p.log" }
-    } else {
+    } elseif (-not $keepService) {
         & $core setup-service
         if ($LASTEXITCODE) { Fail "The service could not be installed (exit code $LASTEXITCODE)" }
     }
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     Copy-Item -Force -LiteralPath $ui -Destination $tray
+    Update-LoginEntry
+    Remove-Item -LiteralPath $legacyTray -Force -ErrorAction SilentlyContinue
     # Start the tray as the signed-in user, not with this window's administrator rights.
     Start-Process -FilePath explorer.exe -ArgumentList "`"$tray`""
 
     Write-Host ''
-    Write-Host 'FastP2P is installed.'
+    Write-Host 'FastPeer is installed.'
     Write-Host "  Tray program: $tray (running, in the notification area)"
     if (-not $Token) { Write-Host '  Set the token and server: click the tray icon and open Settings' }
     Write-Host '  Uninstall: run the install command again with -Uninstall or -Purge'

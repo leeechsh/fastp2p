@@ -124,3 +124,11 @@ func TestSplitServer(t *testing.T) {
 		}
 	}
 }
+
+func TestFastPeerVersionWithoutBackend(t *testing.T) {
+	t.Setenv("FASTP2P_UI_SOCKET", filepath.Join(t.TempDir(), "absent"))
+	code, out, errs := run(t, "", "--version")
+	if code != 0 || out != productLabel+"\n" || !strings.HasPrefix(out, "FastPeer ") || errs != "" {
+		t.Fatalf("version = %d %q %q", code, out, errs)
+	}
+}

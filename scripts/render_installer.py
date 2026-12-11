@@ -7,7 +7,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPOSITORY = 'leeechsh/fastp2p'
-PACKAGE = re.compile(r'fastp2p-gui-((?:macos-(?:arm64|x86_64))|(?:linux-(?:x86_64|aarch64))|windows-x86_64)'
+UI_VERSION = (HERE.parent / "ui" / "VERSION").read_text().strip()
+if not re.fullmatch(r"\d+\.\d+\.\d+", UI_VERSION):
+    raise ValueError("Invalid FastPeer version")
+PACKAGE = re.compile(re.escape(f"fastpeer-{UI_VERSION}-") + r'((?:macos-(?:arm64|x86_64))|(?:linux-(?:x86_64|aarch64))|windows-x86_64)'
                      r'\.(?:zip|tar\.gz)')
 REQUIRED = {'macos-arm64', 'macos-x86_64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64'}
 
@@ -40,10 +43,10 @@ def render(tag, checksums):
     base = f'https://github.com/{REPOSITORY}/releases/download/{tag}'
     cases = '\n'.join(f'    {t}) expected={d} ;;' for t, d in sorted(digests.items()) if not t.startswith('windows'))
     shell = (HERE / 'install.sh.in').read_text(encoding='utf-8')
-    shell = (shell.replace('@TAG@', tag).replace('@BASE@', base).replace('@SERVER@', default_server())
+    shell = (shell.replace('@UIVERSION@', UI_VERSION).replace('@TAG@', tag).replace('@BASE@', base).replace('@SERVER@', default_server())
              .replace('@CHECKSUMS@', cases))
     powershell = (HERE / 'install.ps1.in').read_text(encoding='utf-8')
-    powershell = (powershell.replace('@TAG@', tag).replace('@BASE@', base)
+    powershell = (powershell.replace('@UIVERSION@', UI_VERSION).replace('@TAG@', tag).replace('@BASE@', base)
                   .replace('@SHA256@', digests['windows-x86_64']))
     for text in (shell, powershell):
         if re.search(r'@[A-Z0-9]+@', text):

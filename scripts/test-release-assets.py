@@ -38,9 +38,9 @@ class ReleaseAssets(unittest.TestCase):
             expected = {}
             names = PACKAGE['KINDS']['client'][2]
             self.assertEqual(sorted(names), sorted([
-                'fastp2p-gui-macos-arm64.zip', 'fastp2p-gui-macos-x86_64.zip',
-                'fastp2p-gui-linux-x86_64.tar.gz', 'fastp2p-gui-linux-aarch64.tar.gz',
-                'fastp2p-gui-windows-x86_64.zip']))
+                'fastpeer-0.1.0-macos-arm64.zip', 'fastpeer-0.1.0-macos-x86_64.zip',
+                'fastpeer-0.1.0-linux-x86_64.tar.gz', 'fastpeer-0.1.0-linux-aarch64.tar.gz',
+                'fastpeer-0.1.0-windows-x86_64.zip']))
             for target in PACKAGE['GUI_TARGETS']:
                 member, asset = PACKAGE['core_asset'](target)
                 data = asset.encode() + TAG.encode() + b'\0'
@@ -61,8 +61,8 @@ class ReleaseAssets(unittest.TestCase):
                 self.assertIn('  ' + name + '\n', manifest)
             self.assertIn(TAG, (dst/'install.sh').read_text())
             (dst/'install.ps1').read_text(encoding='ascii')
-            make_package(src/'fastp2p-gui-windows-x86_64.zip',
-                         {'fastp2p-gui-windows-x86_64/fastp2p.exe': b'wrong build'})
+            make_package(src/'fastpeer-0.1.0-windows-x86_64.zip',
+                         {'fastpeer-0.1.0-windows-x86_64/fastp2p.exe': b'wrong build'})
             bad = subprocess.run(args, capture_output=True)
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn(b'Release tag missing', bad.stderr)
@@ -70,24 +70,24 @@ class ReleaseAssets(unittest.TestCase):
     def test_reject_links_and_missing_cores(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            archive = out/'fastp2p-gui-linux-x86_64.tar.gz'
+            archive = out/'fastpeer-0.1.0-linux-x86_64.tar.gz'
             with tarfile.open(archive, 'w:gz') as package:
-                member = tarfile.TarInfo('fastp2p-gui-linux-x86_64/fastp2p')
+                member = tarfile.TarInfo('fastpeer-0.1.0-linux-x86_64/fastp2p')
                 member.type = tarfile.SYMTYPE
                 member.linkname = '../invalid'
                 package.addfile(member)
             with self.assertRaises(RuntimeError):
                 PACKAGE['update_binary'](archive, out)
-            archive = out/'fastp2p-gui-macos-arm64.zip'
+            archive = out/'fastpeer-0.1.0-macos-arm64.zip'
             with zipfile.ZipFile(archive, 'w') as package:
-                info = zipfile.ZipInfo('fastp2p-gui-macos-arm64/FastP2P.app/Contents/MacOS/fastp2p')
+                info = zipfile.ZipInfo('fastpeer-0.1.0-macos-arm64/FastPeer.app/Contents/MacOS/fastp2p')
                 info.external_attr = 0o120777 << 16
                 package.writestr(info, '../../etc/passwd')
             with self.assertRaises(RuntimeError):
                 PACKAGE['update_binary'](archive, out)
-            make_package(out/'fastp2p-gui-windows-x86_64.zip', {'other.exe': b'x'})
+            make_package(out/'fastpeer-0.1.0-windows-x86_64.zip', {'other.exe': b'x'})
             with self.assertRaises(RuntimeError):
-                PACKAGE['update_binary'](out/'fastp2p-gui-windows-x86_64.zip', out)
+                PACKAGE['update_binary'](out/'fastpeer-0.1.0-windows-x86_64.zip', out)
 
 
 if __name__ == '__main__':

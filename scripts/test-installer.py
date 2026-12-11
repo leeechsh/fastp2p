@@ -22,6 +22,7 @@ CORE = '''#!/bin/sh
 echo "core $*" >>"$FIXTURE/log"
 case "$1" in
   --version) echo 'fastp2p 2.0.204 ABI 1' ;;
+  --release-tag) echo "${CORE_TAG:-development}" ;;
   --control-abi) echo "${CONTROL_ABI:-1}" ;;
   --check-sdwan) exit 0 ;;
   setup-service) touch "$FIXTURE/service"; mkdir -p "$FASTP2P_TEST_ROOT/usr/local/fastp2p"
@@ -58,21 +59,21 @@ def entry(name, data, mode=0o755):
 def build_packages(out):
     sums = ''
     for target in TARGETS:
-        top = 'fastp2p-gui-' + target
+        top = 'fastpeer-0.1.0-' + target
         if target.startswith('linux'):
             path = out / (top + '.tar.gz')
             with tarfile.open(path, 'w:gz') as tar:
                 tar.addfile(*entry(top + '/fastp2p', CORE.encode()))
-                tar.addfile(*entry(top + '/fastp2p-tui', UI.encode()))
+                tar.addfile(*entry(top + '/fastpeer', UI.encode()))
         else:
             path = out / (top + '.zip')
             with zipfile.ZipFile(path, 'w') as z:
                 if target.startswith('macos'):
-                    names = {top + '/FastP2P.app/Contents/MacOS/fastp2p': CORE,
-                             top + '/FastP2P.app/Contents/MacOS/fastp2p-ui': UI,
-                             top + '/FastP2P.app/Contents/Info.plist': '<plist/>'}
+                    names = {top + '/FastPeer.app/Contents/MacOS/fastp2p': CORE,
+                             top + '/FastPeer.app/Contents/MacOS/fastpeer': UI,
+                             top + '/FastPeer.app/Contents/Info.plist': '<plist/>'}
                 else:
-                    names = {top + '/fastp2p.exe': 'MZ', top + '/fastp2p-ui.exe': 'MZ'}
+                    names = {top + '/fastp2p.exe': 'MZ', top + '/fastpeer.exe': 'MZ'}
                 for name, text in names.items():
                     info = zipfile.ZipInfo(name)
                     info.external_attr = 0o755 << 16
@@ -136,12 +137,12 @@ class Installer(unittest.TestCase):
         return path.read_text() if path.exists() else ''
 
     def tui(self):
-        return (self.root / 'usr/local/fastp2p/fastp2p-tui').exists()
+        return (self.root / 'usr/local/fastp2p/fastpeer').exists()
 
     def test_linux_install_with_token(self):
         p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastp2p-gui-linux-x86_64', p.stdout)
+        self.assertIn('fastpeer-0.1.0-linux-x86_64', p.stdout)
         log = self.read('log')
         for want in ('core --check-sdwan', 'core setup-service', 'ui status',
                      'ui configure --server connect.cslee.cc:27183 --token-stdin', 'ui connect --wait 30'):
@@ -149,20 +150,44 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.read('token').strip(), self.token)
         self.assertNotIn(self.token, self.read('sudo'))  # never a sudo argument
         self.assertTrue(self.tui())
-        self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastp2p-tui'), '/usr/local/fastp2p/fastp2p-tui')
+        self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastpeer'), '/usr/local/fastp2p/fastpeer')
         self.assertIn('-aG fastp2p alice', self.read('usermod'))
+
+    def test_upgrade_existing_linux_entry(self):
+        legacy = self.root / 'usr/local/fastp2p/fastp2p-tui'
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text('old UI')
+        old_link = self.root / 'usr/local/bin/fastp2p-tui'
+        old_link.parent.mkdir(parents=True, exist_ok=True)
+        old_link.symlink_to('/usr/local/fastp2p/fastp2p-tui')
+        (self.dir / 'current').write_text('kept.example:27183')
+        p = self.run_script('--no-prompt')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(os.readlink(legacy), 'fastpeer')
+        self.assertTrue(old_link.is_symlink())
+        self.assertNotIn('configure', self.read('log'))
+        self.assertEqual(self.read('current'), 'kept.example:27183')
+
+    def test_interface_only_preserves_service_and_connection_intent(self):
+        self.assertEqual(self.run_script('--token', self.token).returncode, 0)
+        for current in (TAG, 'fastp2p-client-v2.0.204-cslee.12'):
+            (self.dir / 'log').write_text('')
+            p = self.run_script('--no-prompt', CORE_TAG=current)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            for unwanted in ('setup-service', 'ui configure', 'ui connect', 'ui disconnect', 'uninstall'):
+                self.assertNotIn(unwanted, self.read('log'))
 
     def test_linux_aarch64(self):
         p = self.run_script('--no-prompt', CPU='aarch64')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastp2p-gui-linux-aarch64', p.stdout)
+        self.assertIn('fastpeer-0.1.0-linux-aarch64', p.stdout)
 
     def test_linux_install_without_token(self):
         p = self.run_script()
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(self.tui())
         self.assertNotIn('ui connect', self.read('log'))
-        self.assertIn('sudo fastp2p-tui configure --server connect.cslee.cc:27183', p.stdout)
+        self.assertIn('sudo fastpeer configure --server connect.cslee.cc:27183', p.stdout)
 
     def test_reinstall_keeps_settings(self):
         self.assertEqual(self.run_script('--token', self.token, '--server', 'vpn.example.test').returncode, 0)
@@ -184,36 +209,36 @@ class Installer(unittest.TestCase):
     def test_macos_install(self):
         p = self.run_script('--token', self.token, OS='Darwin', CPU='x86_64', APPLE_ARM='1')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastp2p-gui-macos-arm64', p.stdout)  # Rosetta reports x86_64
-        app = self.root / 'Applications/FastP2P.app/Contents/MacOS'
-        self.assertTrue((app / 'fastp2p-ui').exists())
+        self.assertIn('fastpeer-0.1.0-macos-arm64', p.stdout)  # Rosetta reports x86_64
+        app = self.root / 'Applications/FastPeer.app/Contents/MacOS'
+        self.assertTrue((app / 'fastpeer').exists())
         # umask 077 must not leak into the installed app: the user runs the tray.
-        for path in [self.root / 'Applications/FastP2P.app', *(self.root / 'Applications/FastP2P.app').rglob('*')]:
+        for path in [self.root / 'Applications/FastPeer.app', *(self.root / 'Applications/FastPeer.app').rglob('*')]:
             mode = path.stat().st_mode
             self.assertEqual(mode & 0o044, 0o044, path)
             if path.is_dir() or path.parent == app:
                 self.assertEqual(mode & 0o011, 0o011, path)
         self.assertIn('已打开', p.stdout)
         log = self.read('log')
-        self.assertIn('pkill -x fastp2p-ui', log)
+        self.assertIn('pkill -x fastpeer', log)
         self.assertIn('core setup-service', log)
         self.assertIn('ui configure --server connect.cslee.cc:27183 --token-stdin', log)
-        self.assertIn(f'open {self.root}/Applications/FastP2P.app', log)
+        self.assertIn(f'open {self.root}/Applications/FastPeer.app', log)
         self.assertFalse(self.tui())
         self.assertEqual(self.read('usermod'), '')
         p = self.run_script('--uninstall', OS='Darwin', CPU='arm64')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertFalse((self.root / 'Applications/FastP2P.app').exists())
+        self.assertFalse((self.root / 'Applications/FastPeer.app').exists())
         self.assertIn('core uninstall --keep-config', self.read('log'))
 
     def test_macos_intel_without_token(self):
         p = self.run_script('--no-prompt', OS='Darwin', CPU='x86_64')
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn('fastp2p-gui-macos-x86_64', p.stdout)
+        self.assertIn('fastpeer-0.1.0-macos-x86_64', p.stdout)
         self.assertIn('打开「设置」', p.stdout)
 
     def test_dry_run_and_local_package(self):
-        p = self.run_script('--dry-run', '--package', str(self.pkgs / 'fastp2p-gui-linux-x86_64.tar.gz'))
+        p = self.run_script('--dry-run', '--package', str(self.pkgs / 'fastpeer-0.1.0-linux-x86_64.tar.gz'))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn('SHA-256 正确', p.stdout)
         self.assertFalse(self.tui())
@@ -223,7 +248,7 @@ class Installer(unittest.TestCase):
         for args, env in [(('--token',), {}), (('--token', '0123456789012345'), {}), (('--bogus',), {}),
                           ((), {'CPU': 'riscv64'}), ((), {'OS': 'FreeBSD'}), ((), {'CONTROL_ABI': '0'})]:
             self.assertNotEqual(self.run_script(*args, **env).returncode, 0, (args, env))
-        p = self.run_script('--token', self.token, '--package', str(self.pkgs / 'fastp2p-gui-linux-aarch64.tar.gz'))
+        p = self.run_script('--token', self.token, '--package', str(self.pkgs / 'fastpeer-0.1.0-linux-aarch64.tar.gz'))
         self.assertIn('SHA-256 不符', p.stderr)
         self.assertFalse(self.tui())
         self.assertNotIn('setup-service', self.read('log'))

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# FastP2P @TAG@ for macOS and Linux: background service plus the interface
-# (FastP2P.app on macOS, fastp2p-tui on Linux).
+# FastPeer @UIVERSION@ (core @TAG@) for macOS and Linux: background service plus the interface
+# (FastPeer.app on macOS, fastpeer on Linux).
 #   curl -fsSL '<this script>' | bash -s -- [--token <16 digits>] [--server host[:port]]
 # Without --token the script asks in the terminal; leave it empty to set it later.
 # Invoke only after the whole function arrives.
@@ -8,7 +8,7 @@ set +x
 set -euo pipefail
 umask 077
 
-fail() { printf 'FastP2P: %s\n' "$*" >&2; exit 1; }
+fail() { printf 'FastPeer: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
 usage() {
@@ -68,14 +68,14 @@ main() {
 @CHECKSUMS@
     *) fail "这个版本没有 $target 的安装包" ;;
   esac
-  local top="fastp2p-gui-$target" archive_name dir="$root/usr/local/fastp2p"
-  local app="$root/Applications/FastP2P.app" cli link="$root/usr/local/bin/fastp2p-tui"
+  local top="fastpeer-@UIVERSION@-$target" archive_name dir="$root/usr/local/fastp2p"
+  local app="$root/Applications/FastPeer.app" cli link="$root/usr/local/bin/fastpeer"
   if [ "$os" = macos ]; then
     archive_name=$top.zip
-    cli="$app/Contents/MacOS/fastp2p-ui"
+    cli="$app/Contents/MacOS/fastpeer"
   else
     archive_name=$top.tar.gz
-    cli="$dir/fastp2p-tui"
+    cli="$dir/fastpeer"
   fi
 
   if [ "$EUID" -ne 0 ]; then
@@ -89,7 +89,15 @@ main() {
   as_root() { if [ -n "$sudo_cmd" ]; then sudo "$@"; else "$@"; fi; }
   # The tray belongs to the person at the desktop, not to root.
   as_user() { if [ "$EUID" -eq 0 ] && [ -n "$user" ]; then sudo -u "$user" "$@"; else "$@"; fi; }
-  quit_tray() { [ "$os" = macos ] || return 0; as_user pkill -x fastp2p-ui >/dev/null 2>&1 || true; }
+  quit_tray() { [ "$os" = macos ] || return 0; as_user pkill -x fastp2p-ui >/dev/null 2>&1 || true; as_user pkill -x fastpeer >/dev/null 2>&1 || true; }
+
+  remove_old_app() {
+    local old="$root/Applications/FastP2P.app"
+    if [ ! -L "$old" ] && [ -f "$old/Contents/Info.plist" ] &&
+       [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$old/Contents/Info.plist" 2>/dev/null)" = top.fastp2p.control ]; then
+      as_root rm -rf "$old"
+    fi
+  }
 
   if [ -n "$remove" ]; then
     [ -x "$dir/fastp2p" ] || fail '没有找到已安装的 FastP2P'
@@ -97,8 +105,9 @@ main() {
     quit_tray
     if [ "$remove" = keep ]; then as_root "$dir/fastp2p" uninstall --keep-config
     else as_root "$dir/fastp2p" uninstall; fi
-    if [ "$os" = macos ]; then as_root rm -rf "$app"
-    else as_root rm -f "$cli" "$link"; fi
+    if [ "$os" = macos ]; then as_root rm -rf "$app"; remove_old_app
+    else as_root rm -f "$cli" "$link" "$dir/fastp2p-tui"
+      if [ "$(readlink "$root/usr/local/bin/fastp2p-tui" || true)" = /usr/local/fastp2p/fastp2p-tui ]; then as_root rm -f "$root/usr/local/bin/fastp2p-tui"; fi; fi
     if [ "$remove" = keep ]; then say '已卸载，配置和节点身份保留在 /etc/fastp2p。'
     else say '已卸载，配置和节点身份已删除。'; fi
     return
@@ -114,7 +123,7 @@ main() {
   work=$(mktemp -d "${tmp%/}/fastp2p-install.XXXXXXXX") || fail '无法创建临时目录'
   trap 'rm -rf -- "$work"' EXIT
   trap 'exit 1' HUP INT TERM
-  say "FastP2P $tag · $target"
+  say "FastPeer @UIVERSION@ · $target"
   if [ -n "$package" ]; then
     cp -- "$package" "$work/archive" || fail "无法读取 $package"
   else
@@ -128,13 +137,13 @@ main() {
   local core ui
   if [ "$os" = macos ]; then
     command -v unzip >/dev/null || fail '需要 unzip'
-    unzip -q "$work/archive" "$top/FastP2P.app/*" -d "$work" || fail '安装包不完整'
-    core="$work/$top/FastP2P.app/Contents/MacOS/fastp2p"
-    ui="$work/$top/FastP2P.app/Contents/MacOS/fastp2p-ui"
+    unzip -q "$work/archive" "$top/FastPeer.app/*" -d "$work" || fail '安装包不完整'
+    core="$work/$top/FastPeer.app/Contents/MacOS/fastp2p"
+    ui="$work/$top/FastPeer.app/Contents/MacOS/fastpeer"
   else
-    tar -xzf "$work/archive" -C "$work" "$top/fastp2p" "$top/fastp2p-tui" || fail '安装包不完整'
+    tar -xzf "$work/archive" -C "$work" "$top/fastp2p" "$top/fastpeer" || fail '安装包不完整'
     core="$work/$top/fastp2p"
-    ui="$work/$top/fastp2p-tui"
+    ui="$work/$top/fastpeer"
   fi
   [ -f "$core" ] && [ -f "$ui" ] || fail '安装包不完整'
   chmod 755 "$core" "$ui"
@@ -166,29 +175,50 @@ main() {
     sudo -v || fail '没有获得管理员权限，什么都没有改动'
   fi
   as_root "$core" --check-sdwan || fail '这台设备不能创建虚拟网卡（TUN）'
+  # Updating the interface to the same core must not interrupt an active tunnel.
+  # Use the old release numbering, independently of the FastPeer version.
+  local keep_service=0 installed_tag='' installed_core="$dir/fastp2p"
+  if [ -x "$installed_core" ]; then
+    installed_tag=$("$installed_core" --release-tag 2>/dev/null || true)
+    if [[ "$installed_tag" =~ ^fastp2p-client-v[0-9]+\.[0-9]+\.[0-9]+-cslee\.[0-9]+$ ]]; then
+      local newer=0
+      awk -v a="$installed_tag" -v b="$tag" 'BEGIN {
+        sub(/^fastp2p-client-v/, "", a); sub(/^fastp2p-client-v/, "", b)
+        sub(/-cslee[.]/, ".", a); sub(/-cslee[.]/, ".", b)
+        split(a,x,/[.]/); split(b,y,/[.]/)
+        for(i=1;i<=4;i++) if(x[i]+0 != y[i]+0) exit !(x[i]+0 > y[i]+0)
+        exit 1
+      }' && newer=1
+      if [ "$newer" = 1 ]; then keep_service=1
+      elif [ "$installed_tag" = "$tag" ] && as_root "$ui" status >/dev/null 2>&1; then keep_service=1; fi
+    fi
+  fi
   local joined=0
   if [ "$os" = macos ]; then
     # Members of the admin group may use the control socket.
     quit_tray
     as_root rm -rf "$app"
     as_root mkdir -p "$(dirname "$app")"
-    as_root cp -R "$work/$top/FastP2P.app" "$app"
+    as_root cp -R "$work/$top/FastPeer.app" "$app"
     # umask 077 above keeps the download private; the installed app must be
     # readable and runnable by the user, or the tray cannot start.
     as_root chmod -R u=rwX,go=rX "$app"
     as_root chown -R 0:0 "$app" 2>/dev/null || true
-    as_root "$app/Contents/MacOS/fastp2p" setup-service || fail '后台服务安装失败'
+    [ "$keep_service" = 1 ] || as_root "$app/Contents/MacOS/fastp2p" setup-service || fail '后台服务安装失败'
+    remove_old_app
   else
-    # Members of the group fastp2p may use fastp2p-tui without sudo. The service
+    # Members of the group fastp2p may use fastpeer without sudo. The service
     # gives the control socket to this group when it starts, so create it first.
     if ! getent group fastp2p >/dev/null 2>&1; then
       as_root groupadd --system fastp2p 2>/dev/null || as_root addgroup -S fastp2p 2>/dev/null ||
-        say '提示：无法创建用户组 fastp2p，普通用户需要用 sudo 运行 fastp2p-tui'
+        say '提示：无法创建用户组 fastp2p，普通用户需要用 sudo 运行 fastpeer'
     fi
     as_root install -d -m 755 "$dir" "$root/usr/local/bin"
     as_root install -m 755 "$ui" "$cli"
-    as_root ln -sfn /usr/local/fastp2p/fastp2p-tui "$link"
-    as_root "$core" setup-service || fail '后台服务安装失败'
+    as_root ln -sfn /usr/local/fastp2p/fastpeer "$link"
+    # Keep existing scripts and the previous /usr/local/bin symlink working.
+    if [ -e "$dir/fastp2p-tui" ]; then as_root ln -sfn fastpeer "$dir/fastp2p-tui"; fi
+    [ "$keep_service" = 1 ] || as_root "$core" setup-service || fail '后台服务安装失败'
     if [ -n "$user" ] && getent group fastp2p >/dev/null 2>&1 && ! id -nG "$user" | tr ' ' '\n' | grep -qx fastp2p; then
       if as_root usermod -aG fastp2p "$user" 2>/dev/null || as_root addgroup "$user" fastp2p 2>/dev/null; then joined=1; fi
     fi
@@ -212,6 +242,7 @@ main() {
   printf '%s\n' "$current" | grep -q '尚未设置服务器和 Token' && saved=0
   if [ -z "$token" ] && [ "$saved" = 1 ] && { [ "$chosen" = 0 ] || printf '%s\n' "$current" | grep -qxF "网关：$address"; }; then
     configured=1
+    if [ "$keep_service" = 1 ] && [ "$chosen" = 0 ]; then connect=0; fi
     say '沿用已保存的服务器和 Token。'
   elif [ -n "$token" ]; then
     as_root "$cli" disconnect >/dev/null 2>&1 || true
@@ -231,22 +262,22 @@ main() {
   fi
 
   say ''
-  say 'FastP2P 已安装。'
+  say 'FastPeer 已安装。'
   if [ "$os" = macos ]; then
     # Opening the app on an unconfigured service shows its settings window.
     if as_user open "$app" >/dev/null 2>&1; then
-      say '  托盘程序：          /Applications/FastP2P.app（已打开，在菜单栏）'
+      say '  托盘程序：          /Applications/FastPeer.app（已打开，在菜单栏）'
     else
-      say '  托盘程序：          /Applications/FastP2P.app（没能自动打开，请在「应用程序」里打开）'
+      say '  托盘程序：          /Applications/FastPeer.app（没能自动打开，请在「应用程序」里打开）'
     fi
     [ "$configured" = 1 ] || say '  设置 Token 和服务器：点菜单栏图标，打开「设置」填写'
   else
-    say '  打开终端界面：      fastp2p-tui'
-    say '  查看状态：          fastp2p-tui status'
+    say '  打开终端界面：      fastpeer'
+    say '  查看状态：          fastpeer status'
     if [ "$configured" = 0 ]; then
       say '  设置 Token 和服务器：在界面里填写，或运行'
-      say "                      sudo fastp2p-tui configure --server $server"
-      say '                      sudo fastp2p-tui connect'
+      say "                      sudo fastpeer configure --server $server"
+      say '                      sudo fastpeer connect'
     fi
     if [ "$joined" = 1 ]; then
       say "  已把 $user 加入用户组 fastp2p。重新登录后无需 sudo；在此之前请在命令前加 sudo。"

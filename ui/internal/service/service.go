@@ -40,10 +40,11 @@ func (a Action) args() []string {
 
 // State is what the interface can see without administrator rights.
 type State struct {
-	Checked   bool   // false until the first inspection finishes
-	Installed bool   // the system service is registered
-	Core      string // core program shipped with the interface, "" if absent
-	Outdated  bool   // the shipped program is newer than the installed one
+	Checked          bool   // false until the first inspection finishes
+	InstalledVersion string // release tag of the installed executable, when available
+	Installed        bool   // the system service is registered
+	Core             string // core program shipped with the interface, "" if absent
+	Outdated         bool   // the shipped program is newer than the installed one
 }
 
 // ErrCanceled means the user dismissed the administrator prompt.
@@ -83,8 +84,12 @@ func regular(p string) string {
 
 func Inspect() State {
 	s := State{Checked: true, Installed: installed(), Core: Bundled()}
-	if s.Installed && s.Core != "" {
-		s.Outdated = outdated(s.Core, installedBinary())
+	if s.Installed {
+		tag := releaseTag(installedBinary())
+		s.InstalledVersion = strings.TrimPrefix(tag, "fastp2p-client-v")
+		if s.Core != "" {
+			s.Outdated = outdatedWithInstalledTag(s.Core, installedBinary(), tag)
+		}
 	}
 	return s
 }
@@ -93,7 +98,11 @@ func Inspect() State {
 // than the one shipped with the interface: compare release tags, never offer a
 // downgrade. Development builds have no tag and fall back to the file digest.
 func outdated(shipped, current string) bool {
-	if a, b := releaseOf(shipped), releaseOf(current); a != nil && b != nil {
+	return outdatedWithInstalledTag(shipped, current, releaseTag(current))
+}
+
+func outdatedWithInstalledTag(shipped, current, tag string) bool {
+	if a, b := ParseTag(releaseTag(shipped)), ParseTag(tag); a != nil && b != nil {
 		return Newer(a, b)
 	}
 	a, errA := digest(shipped)
@@ -128,19 +137,20 @@ func Newer(a, b []int) bool {
 	return false
 }
 
-func releaseOf(program string) []int {
+func releaseTag(program string) string {
 	if program == "" {
-		return nil
+		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, "--release-tag")
 	quiet(cmd)
 	out, err := cmd.Output()
-	if err != nil {
-		return nil
+	tag := strings.TrimSpace(string(out))
+	if err != nil || (ParseTag(tag) == nil && tag != "development") {
+		return ""
 	}
-	return ParseTag(string(out))
+	return tag
 }
 
 func digest(p string) ([]byte, error) {

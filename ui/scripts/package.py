@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Package a built interface and core into one release archive. No network access.
 
-  macos-*    fastp2p-gui-macos-ARCH.zip      FastP2P.app (tray + core), ad-hoc signed
-  linux-*    fastp2p-gui-linux-ARCH.tar.gz   fastp2p (static core) + fastp2p-tui
-  windows-*  fastp2p-gui-windows-ARCH.zip    fastp2p-ui.exe (tray) + fastp2p.exe
+  macos-*    fastpeer-VERSION-macos-ARCH.zip      FastPeer.app (tray + core), ad-hoc signed
+  linux-*    fastpeer-VERSION-linux-ARCH.tar.gz   fastp2p (static core) + fastpeer
+  windows-*  fastpeer-VERSION-windows-ARCH.zip    fastpeer.exe (tray) + fastp2p.exe
 """
 import argparse
 import os
@@ -16,6 +16,8 @@ import tempfile
 import zipfile
 
 UI = Path(__file__).resolve().parents[1]
+VERSION = (UI / 'VERSION').read_text().strip()
+PREFIX = f'fastpeer-{VERSION}-'
 TARGETS = {
     'macos-arm64': ('darwin', 'arm64'), 'macos-x86_64': ('darwin', 'amd64'),
     'linux-x86_64': ('linux', 'amd64'), 'linux-aarch64': ('linux', 'arm64'),
@@ -24,7 +26,7 @@ TARGETS = {
 
 
 def archive_name(target):
-    return 'fastp2p-gui-' + target + ('.tar.gz' if target.startswith('linux') else '.zip')
+    return PREFIX + target + ('.tar.gz' if target.startswith('linux') else '.zip')
 
 
 def licenses(dest, goos, goarch, tags):
@@ -62,44 +64,44 @@ def main():
     p.add_argument('--ui', type=Path, required=True, help='built interface program')
     p.add_argument('--core', type=Path, required=True, help='built core program')
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--version', default='0.0.0', help='shown in the macOS app information')
     args = p.parse_args()
     for artifact in (args.ui, args.core):
         if artifact.stat().st_size < 4096:
             raise ValueError(f'empty or incomplete binary: {artifact}')
     goos, goarch = TARGETS[args.target]
-    name = 'fastp2p-gui-' + args.target
+    name = PREFIX + args.target
     args.out.mkdir(parents=True, exist_ok=True)
     out = args.out / archive_name(args.target)
     with tempfile.TemporaryDirectory() as d:
         root = Path(d) / name
         root.mkdir()
         if goos == 'darwin':
-            app = root / 'FastP2P.app'
+            app = root / 'FastPeer.app'
             bins = app / 'Contents' / 'MacOS'
             bins.mkdir(parents=True)
-            shutil.copy2(args.ui, bins / 'fastp2p-ui')
+            shutil.copy2(args.ui, bins / 'fastpeer')
             # The interface installs the system service from the core it ships with.
             shutil.copy2(args.core, bins / 'fastp2p')
             for b in bins.iterdir():
                 b.chmod(0o755)
             (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(dict(
-                CFBundleIdentifier='top.fastp2p.control', CFBundleName='FastP2P',
-                CFBundleExecutable='fastp2p-ui', CFBundlePackageType='APPL',
-                CFBundleShortVersionString=args.version, CFBundleVersion=args.version,
+                CFBundleIdentifier='top.fastp2p.control', CFBundleDisplayName='FastPeer', CFBundleName='FastPeer',
+                CFBundleExecutable='fastpeer', CFBundlePackageType='APPL',
+                CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                 LSMinimumSystemVersion='13.0', LSUIElement=True, NSHighResolutionCapable=True)))
-            subprocess.run(['codesign', '--force', '--sign', '-', bins / 'fastp2p'], check=True)
+            if subprocess.run(['codesign', '--verify', bins / 'fastp2p'], stderr=subprocess.DEVNULL).returncode:
+                subprocess.run(['codesign', '--force', '--sign', '-', bins / 'fastp2p'], check=True)
             subprocess.run(['codesign', '--force', '--sign', '-', app], check=True)
             subprocess.run(['codesign', '--verify', '--strict', '--deep', app], check=True)
             tags = 'nsgo_release'
         elif goos == 'linux':
-            shutil.copy2(args.ui, root / 'fastp2p-tui')
+            shutil.copy2(args.ui, root / 'fastpeer')
             shutil.copy2(args.core, root / 'fastp2p')
-            (root / 'fastp2p-tui').chmod(0o755)
+            (root / 'fastpeer').chmod(0o755)
             (root / 'fastp2p').chmod(0o755)
             tags = 'nsgo_release,nsgotui'
         else:
-            shutil.copy2(args.ui, root / 'fastp2p-ui.exe')
+            shutil.copy2(args.ui, root / 'fastpeer.exe')
             shutil.copy2(args.core, root / 'fastp2p.exe')
             tags = 'nsgo_release'
         shutil.copy2(UI / 'README.md', root / 'README.md')

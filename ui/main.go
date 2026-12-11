@@ -198,7 +198,7 @@ func screen(cx *core.Scope, m *model) core.Node {
 	cx.OnKeyWith("mod+q", core.KeyOptions{When: core.KeyAlways}, cx.Quit)
 	field := "h-9 px-2 rounded border border-neutral-400 text-neutral-900 bg-white"
 	return core.Scroll{Class: "flex-1", Children: []core.Node{core.View{Class: "p-4 gap-2", Children: []core.Node{
-		core.Text{Content: "FastP2P", Class: "text-xl font-semibold"},
+		core.Text{Content: productLabel, Class: "text-xl font-semibold"},
 		core.Text{ContentFunc: func() string { return stateText(m.state.Get(), m.svc.Get()) }},
 		core.Text{Content: "服务器地址（主机:端口）"},
 		core.Input{TestID: "server", Value: addr.Get, OnChange: func(v string) { edited = true; addr.Set(v) }, Placeholder: "vpn.example.com:27183", Class: field, MaxLength: 258},
@@ -223,7 +223,12 @@ func screen(cx *core.Scope, m *model) core.Node {
 			}
 			return strings.Join(rows, "\n")
 		}},
-		core.Text{Content: "后台服务", Class: "font-semibold"},
+		core.Text{ContentFunc: func() string {
+			if v := m.svc.Get().InstalledVersion; v != "" {
+				return "FastP2P 后台 · " + v
+			}
+			return "FastP2P 后台"
+		}, Class: "font-semibold"},
 		core.Text{ContentFunc: func() string { return serviceText(m.svc.Get(), m.state.Get()) }},
 		core.View{Class: "flex-row gap-2", Children: []core.Node{
 			button("service", func() string { return installLabel(m.svc.Get()) }, func() { m.manage(service.Install) }),

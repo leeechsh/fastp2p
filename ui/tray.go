@@ -35,7 +35,7 @@ func icon() []byte {
 func main() {
 	// The macOS installer configures the service through the app's own program.
 	// Windows builds have no console, so they only open the tray.
-	if runtime.GOOS == "darwin" && len(os.Args) > 1 && cliCommand(os.Args[1]) {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || runtime.GOOS == "darwin" && cliCommand(os.Args[1])) {
 		_, code := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 		os.Exit(code)
 	}
@@ -59,7 +59,7 @@ func trayApp(cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	m := newModel(cx)
 	settings := func() {
-		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "FastP2P · 连接设置", Key: "settings", Width: 430, Height: 640}, func(s *core.Scope) core.Node { return screen(s, m) })
+		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "FastPeer · 连接设置", Key: "settings", Width: 430, Height: 640}, func(s *core.Scope) core.Node { return screen(s, m) })
 	}
 	login := core.NewSignal(cx, false)
 	desktop.LaunchAtLogin(cx, func(on bool) { cx.Post(func() { login.Set(on) }) })
@@ -73,9 +73,9 @@ func trayApp(cx *core.Scope) {
 			}
 		}
 	})
-	desktop.NewTray(cx, desktop.TrayOptions{Icon: icon(), Template: true, Tooltip: "FastP2P", Menu: func() []desktop.MenuItem {
+	desktop.NewTray(cx, desktop.TrayOptions{Icon: icon(), Template: true, Tooltip: productLabel, Menu: func() []desktop.MenuItem {
 		s, v, busy := m.state.Get(), m.svc.Get(), m.busy.Get()
-		rows := []desktop.MenuItem{{Label: stateText(s, v), Disabled: true}}
+		rows := []desktop.MenuItem{{Label: productLabel, Disabled: true}, {Label: stateText(s, v), Disabled: true}}
 		if text := message(m); text != "" {
 			rows = append(rows, desktop.MenuItem{Label: text, Disabled: true})
 		}
@@ -103,7 +103,7 @@ func trayApp(cx *core.Scope) {
 			desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
 			desktop.MenuItem{Separator: true},
 			desktop.MenuItem{Label: "后台服务", Items: manage},
-			desktop.MenuItem{Label: "登录时打开 FastP2P", Checkable: true, Checked: login.Get(), OnSelect: func() {
+			desktop.MenuItem{Label: "登录时打开 FastPeer", Checkable: true, Checked: login.Get(), OnSelect: func() {
 				on := !login.Get()
 				desktop.SetLaunchAtLogin(cx, on)
 				login.Set(on)

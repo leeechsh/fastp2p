@@ -15,6 +15,9 @@ def main():
         f'publisher path missing: {name}' for name in publisher['CLIENT_SOURCE_PATHS']
         if not (repo / name).exists()
     ]
+    manifest = (repo / 'ui/nsgo.yaml').read_text().splitlines()
+    if ('name: FastPeer' not in manifest or 'version: ' + publisher['UI_VERSION'] not in manifest):
+        problems.append('NSGo identity does not match the FastPeer release version')
     old_path = re.compile(r'(?<![\w/\\])c[/\\](client|gateway|common)\b')
     for directory in (repo / 'scripts', repo / '.github' / 'workflows'):
         for path in sorted(directory.rglob('*')):

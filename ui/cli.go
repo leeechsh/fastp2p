@@ -19,6 +19,7 @@ import (
 )
 
 var cliCommands = [][2]string{
+	{"--version", "显示 FastPeer 版本"},
 	{"status", "查看后台服务状态"},
 	{"configure --server 主机[:端口] [--token-stdin]", "设置网关和 Token。默认端口 27183；Token 从标准输入读取，或在终端中输入（不回显）；同一服务器可留空，沿用已保存的 Token"},
 	{"connect [--wait 秒]", "连接并等待登录网关，默认最多 30 秒"},
@@ -29,7 +30,7 @@ func cliUsage() string {
 	var b strings.Builder
 	b.WriteString("用法：\n")
 	if runtime.GOOS == "linux" {
-		b.WriteString("  fastp2p-tui\n      打开终端界面\n")
+		b.WriteString("  fastpeer\n      打开终端界面\n")
 	}
 	for _, c := range cliCommands {
 		b.WriteString("  " + cliName() + " " + c[0] + "\n      " + c[1] + "\n")
@@ -45,10 +46,13 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int
 	c := control.Default()
 	ctx := context.Background()
 	fail := func(err error) (bool, int) {
-		fmt.Fprintln(stderr, "FastP2P:", err)
+		fmt.Fprintln(stderr, "FastPeer:", err)
 		return true, 1
 	}
 	switch args[0] {
+	case "--version", "version":
+		fmt.Fprintln(stdout, productLabel)
+		return true, 0
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, cliUsage())
 		return true, 0
@@ -98,7 +102,7 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int
 		}
 		printStatus(stdout, s)
 		if s.State != "online" {
-			fmt.Fprintf(stderr, "FastP2P: 还没有登录网关，后台会继续重试。用 %s status 查看\n", cliName())
+			fmt.Fprintf(stderr, "FastPeer: 还没有登录网关，后台会继续重试。用 %s status 查看\n", cliName())
 			return true, 1
 		}
 		return true, 0
@@ -116,16 +120,16 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int
 // cliName is how users start this program from a shell.
 func cliName() string {
 	if runtime.GOOS == "darwin" {
-		return "/Applications/FastP2P.app/Contents/MacOS/fastp2p-ui"
+		return "/Applications/FastPeer.app/Contents/MacOS/fastpeer"
 	}
-	return "fastp2p-tui"
+	return "fastpeer"
 }
 
 // cliCommand reports whether arg names one of the commands above. Finder may
 // pass other arguments when it opens the app.
 func cliCommand(arg string) bool {
 	switch arg {
-	case "help", "-h", "--help", "status", "configure", "connect", "disconnect":
+	case "version", "--version", "help", "-h", "--help", "status", "configure", "connect", "disconnect":
 		return true
 	}
 	return false

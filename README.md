@@ -1,5 +1,7 @@
 # FastP2P C 客户端 · cslee
 
+桌面托盘和 Linux 终端界面统一称为 **FastPeer**，首版为 **0.1.0**。后台仍为 FastP2P，服务名称、配置目录和自动更新标签保持兼容。
+
 这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `connect.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
 
 [下载客户端](https://github.com/leeechsh/fastp2p/releases/latest) · [查看构建](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
@@ -31,10 +33,10 @@
 在终端运行对应命令。脚本会询问 Token，输入时不回显，也可以留空，之后在界面里设置。把末尾的 `bash` 换成 `bash -s -- --dry-run`，就只下载和校验，不申请管理员权限。
 
 ```bash
-# macOS 13+（Apple Silicon、Intel）：安装 /Applications/FastP2P.app 和后台服务，并打开托盘
+# macOS 13+（Apple Silicon、Intel）：安装 /Applications/FastPeer.app 和后台服务，并打开托盘
 curl -fsSL 'https://connect.cslee.cc/macos/install' | bash
 
-# Linux（x86_64、aarch64，需要 systemd）：安装 fastp2p-tui 和后台服务
+# Linux（x86_64、aarch64，需要 systemd）：安装 fastpeer 和后台服务
 curl -fsSL 'https://connect.cslee.cc/linux/install' | bash
 ```
 
@@ -56,7 +58,7 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 & ([scriptblock]::Create((irm 'https://connect.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastp2p-gui-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.0-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 构建和发布
 
@@ -66,9 +68,9 @@ curl -fsSL 'https://connect.cslee.cc/macos/install' | bash -s -- --token '<16位
 
 | 文件 | 用途 |
 | --- | --- |
-| `fastp2p-gui-macos-{arm64,x86_64}.zip` | FastP2P.app，内含后台程序 |
-| `fastp2p-gui-windows-x86_64.zip` | 托盘 `fastp2p-ui.exe` 和 `fastp2p.exe` |
-| `fastp2p-gui-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastp2p-tui` 和静态链接的 `fastp2p` |
+| `fastpeer-0.1.0-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
+| `fastpeer-0.1.0-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
+| `fastpeer-0.1.0-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
 | `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
 | `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
 | `SHA256SUMS.txt` | 所有文件的摘要 |

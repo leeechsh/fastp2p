@@ -30,19 +30,21 @@ CLIENT_SOURCE_PATHS = (
     'common', 'src', 'include', 'cmake', 'platform', 'deps.lock.json', 'CMakeLists.txt', 'ui',
     'scripts/install.sh.in', 'scripts/install.ps1.in', 'scripts/render_installer.py',
 )
+UI_VERSION = (Path(__file__).resolve().parents[1] / 'ui' / 'VERSION').read_text().strip()
+GUI_PREFIX = f'fastpeer-{UI_VERSION}-'
 GUI_TARGETS = ('macos-arm64', 'macos-x86_64', *(f'linux-{arch}' for arch in CLIENT_MUSL_ARCHES), 'windows-x86_64')
 
 
 def gui_archive(target):
-    return 'fastp2p-gui-' + target + ('.tar.gz' if target.startswith('linux-') else '.zip')
+    return GUI_PREFIX + target + ('.tar.gz' if target.startswith('linux-') else '.zip')
 
 
 # The core inside each interface package is also published on its own under the
 # name the client's self-updater and the gateway already use.
 def core_asset(target):
-    top = 'fastp2p-gui-' + target + '/'
+    top = GUI_PREFIX + target + '/'
     if target.startswith('macos-'):
-        return top + 'FastP2P.app/Contents/MacOS/fastp2p', 'fastp2p-' + target
+        return top + 'FastPeer.app/Contents/MacOS/fastp2p', 'fastp2p-' + target
     if target.startswith('linux-'):
         return top + 'fastp2p', 'fastp2p-linux-static-' + target.removeprefix('linux-')
     return top + 'fastp2p.exe', 'fastp2p-' + target + '.exe'
@@ -57,7 +59,7 @@ LIMIT = 128 << 20
 
 def update_binary(archive, output):
     # Never unpack archive paths on the runner or on a privileged client.
-    target = archive.name.removeprefix('fastp2p-gui-').removesuffix('.tar.gz').removesuffix('.zip')
+    target = archive.name.removeprefix(GUI_PREFIX).removesuffix('.tar.gz').removesuffix('.zip')
     member, name = core_asset(target)
     binary = output / name
     if archive.name.endswith('.tar.gz'):
@@ -146,8 +148,8 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
         if subprocess.run(['git','diff','--quiet',sha,tag_sha,'--',*CLIENT_SOURCE_PATHS]).returncode:
             raise RuntimeError('Tag runtime source differs from the tested build')
     arches = '、'.join(CLIENT_MUSL_ARCHES)
-    notes = (f'界面版安装包：macOS arm64、x86_64 的 FastP2P.app（托盘），Windows x86_64 托盘，'
-             f'Linux {arches} 终端界面。每个包都附带同版本的后台程序。'
+    notes = (f'界面版安装包：macOS arm64、x86_64 的 FastPeer.app（托盘），Windows x86_64 托盘，'
+             f'Linux {arches} 终端界面。每个包都附带配套 FastP2P 后台程序。'
              '`fastp2p-macos-*`、`fastp2p-linux-static-*` 和 `fastp2p-windows-x86_64.exe` 是包里的后台程序，'
              '供网关推送自动更新，手动安装请用安装脚本。')
 
@@ -158,7 +160,7 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
                  '/install.sh | bash\n```\n\nWindows 安装（以管理员身份打开 PowerShell）\n\n```powershell\n'
                  "& ([scriptblock]::Create((irm '" + download + "/install.ps1')))\n```")
     metadata = {'tag_name': tag, 'target_commitish': sha,
-                'name': 'fastp2p Client ' + version + ('' if stable else ' · development ' + run_id),
+                'name': 'FastPeer ' + UI_VERSION + ('' if stable else ' · development ' + run_id),
                 'body': body, 'draft': True, 'prerelease': not stable}
     try:
         release = api.request('/releases/tags/' + urllib.parse.quote(tag, safe=''))

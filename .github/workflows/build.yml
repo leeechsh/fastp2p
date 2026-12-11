@@ -96,16 +96,15 @@ jobs:
         with:
           go-version-file: ui/go.mod
           cache-dependency-path: ui/go.sum
-      - name: Build and package FastP2P.app
+      - name: Build and package FastPeer.app
         run: |
           goarch=${{ matrix.arch }}; [ "$goarch" = x86_64 ] && goarch=amd64
-          (cd ui && GOOS=darwin GOARCH=$goarch CGO_ENABLED=0 go build -tags nsgo_release -trimpath -o "$PWD/../build/fastp2p-ui" .)
-          version=$(sed -n 's/^project([^)]* VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          python3 ui/scripts/package.py --target ${{ matrix.target }} --ui build/fastp2p-ui --core dist/${{ matrix.target }}/bin/fastp2p --out dist --version "$version"
+          (cd ui && GOOS=darwin GOARCH=$goarch CGO_ENABLED=0 go build -tags nsgo_release -trimpath -o "$PWD/../build/fastpeer" .)
+          python3 ui/scripts/package.py --target ${{ matrix.target }} --ui build/fastpeer --core dist/${{ matrix.target }}/bin/fastp2p --out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: fastp2p-gui-${{ matrix.target }}
-          path: dist/fastp2p-gui-${{ matrix.target }}.zip
+          name: fastpeer-${{ matrix.target }}
+          path: dist/fastpeer-*-${{ matrix.target }}.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -149,12 +148,13 @@ jobs:
           cache-dependency-path: ui/go.sum
       - name: Build and package the Windows tray
         run: |
-          (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags nsgo_release -trimpath -ldflags=-H=windowsgui -o "$PWD/../build/fastp2p-ui.exe" .)
-          python3 ui/scripts/package.py --target windows-x86_64 --ui build/fastp2p-ui.exe --core build/windows/fastp2p.exe --out dist
+          python3 ui/scripts/windows-version.py
+          (cd ui && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags nsgo_release -trimpath -ldflags=-H=windowsgui -o "$PWD/../build/windows/fastpeer.exe" .)
+          python3 ui/scripts/package.py --target windows-x86_64 --ui build/windows/fastpeer.exe --core build/windows/fastp2p.exe --out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: fastp2p-gui-windows-x86_64
-          path: dist/fastp2p-gui-windows-x86_64.zip
+          name: fastpeer-windows-x86_64
+          path: dist/fastpeer-*-windows-x86_64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
@@ -181,6 +181,9 @@ jobs:
       - name: Windows client reports its version
         shell: pwsh
         run: |
+          $info = (Get-Item build/windows/fastpeer.exe).VersionInfo
+          $version = (Get-Content ui/VERSION -Raw).Trim()
+          if ($info.ProductName -ne 'FastPeer' -or $info.ProductVersion -ne $version) { throw 'Incorrect FastPeer PE metadata' }
           & build/windows/fastp2p.exe --version
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Public peer socket routing on Windows
@@ -329,12 +332,12 @@ jobs:
           arch=${{ matrix.arch }}
           case "$arch" in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) echo "no interface for $arch"; exit 1 ;; esac
           tar -C build/musl -xzf build/musl/fastp2p-linux-static-$arch.tar.gz fastp2p-linux-static-$arch/bin/fastp2p
-          (cd ui && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -tags nsgo_release,nsgotui -trimpath -o "$PWD/../build/fastp2p-tui" .)
-          python3 ui/scripts/package.py --target linux-$arch --ui build/fastp2p-tui --core build/musl/fastp2p-linux-static-$arch/bin/fastp2p --out dist
+          (cd ui && GOOS=linux GOARCH=$goarch CGO_ENABLED=0 go build -tags nsgo_release,nsgotui -trimpath -o "$PWD/../build/fastpeer" .)
+          python3 ui/scripts/package.py --target linux-$arch --ui build/fastpeer --core build/musl/fastp2p-linux-static-$arch/bin/fastp2p --out dist
       - uses: actions/upload-artifact@v4
         with:
-          name: fastp2p-gui-linux-${{ matrix.arch }}
-          path: dist/fastp2p-gui-linux-${{ matrix.arch }}.tar.gz
+          name: fastpeer-linux-${{ matrix.arch }}
+          path: dist/fastpeer-*-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
   release:
     # The packages come from macos, cross-windows and musl. The linux and windows
@@ -350,7 +353,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
-          pattern: fastp2p-gui-*
+          pattern: fastpeer-*
           path: release-input
       - name: Publish the interface packages, update binaries and installers
         env:

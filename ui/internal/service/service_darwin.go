@@ -32,11 +32,11 @@ var appleError = regexp.MustCompile(`(?s)execution error: (.*?)\s*\((-?\d+)\)\s*
 func prompt(a Action) string {
 	switch a {
 	case Install:
-		return "FastP2P 要安装或更新网络后台服务。创建虚拟网卡需要管理员权限，之后连接和断开不再需要。"
+		return "FastPeer 要安装或更新网络后台服务。创建虚拟网卡需要管理员权限，之后连接和断开不再需要。"
 	case Uninstall:
-		return "FastP2P 要卸载网络后台服务，保留配置和节点身份。"
+		return "FastPeer 要卸载网络后台服务，保留配置和节点身份。"
 	default:
-		return "FastP2P 要卸载网络后台服务，并删除配置和节点身份。"
+		return "FastPeer 要卸载网络后台服务，并删除配置和节点身份。"
 	}
 }
 
