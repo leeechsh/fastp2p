@@ -60,7 +60,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 & ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.3-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.4-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 构建和发布
 
@@ -70,9 +70,9 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 | 文件 | 用途 |
 | --- | --- |
-| `fastpeer-0.1.3-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
-| `fastpeer-0.1.3-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
-| `fastpeer-0.1.3-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
+| `fastpeer-0.1.4-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
+| `fastpeer-0.1.4-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
+| `fastpeer-0.1.4-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
 | `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
 | `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
 | `SHA256SUMS.txt` | 所有文件的摘要 |
@@ -104,6 +104,8 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 公网 NAT/STUN 探测、TCP 打洞和 UDP/QUIC 对端流量默认按 IPv4、IPv6 分别选出口。共享 UDP 端口按报文选接口，仍可接收局域网数据。网关登录（WSS）、普通应用转发、回环、私网和共享地址段 `100.64.0.0/10` 沿用原有路由。
 
 网关域名同时解析到普通 IPv4 和 `198.18.0.0/15` 时，优先用普通地址。只有后者时，探测沿用系统路由，让 mihomo 等 TUN 程序处理 Fake-IP。若代理不转发 UDP 或改写源端口，探测仍可能失败或测到代理的映射。可把网关域名加入代理的 Fake-IP 排除列表，再对比探测结果。
+
+Windows 通过 IPv4 UDP 向公网发送数据时，用 `IP_UNICAST_IF` 临时选择物理网卡，发送后恢复套接字原设置。客户端跳过解析到 Fake-IP 的 STUN 探测目标。网关解析到 Fake-IP 时，多出口 UDP 探测复用打洞套接字。如果至少两个不同公网出口测得相同端口，且其他有效样本没有冲突，就优先使用这些实测地址和端口。可对照日志中的 `UDP mapping probe` 和 `UDP direct mapping`。
 
 多出口 TCP 打洞会按本轮本地端口的实测结果，将各公网 IPv4 和对应端口一起发送。每个地址最多保留一个首选端口和一个备用端口。双方都支持可选字段 `tcpEgress` 时，稳定映射的拨号优先使用这些组合。旧客户端仍能用原有信令连接。已识别的网关地址和 Fake-IP 不参与公网候选池。
 

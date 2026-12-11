@@ -47,6 +47,13 @@ static void loopback_datagram(int v6) {
     char byte = 0;
     assert(op_poll(&in, 1, 1500) == 1 && op_recv(rx, &byte, 1, 0) == 1 && byte == 'x');
     assert(!bound_interface(tx, v6));
+    if (!v6) {
+        DWORD net = htonl(index);
+        assert(!op_setsockopt(tx, IPPROTO_IP, IP_UNICAST_IF, &net, sizeof(net)));
+        assert(fp_windows_send_from(tx, "y", 1, 0, &dst.u.sa, dst.len, index) == 1);
+        assert(bound_interface(tx, 0) == index);
+        assert(op_poll(&in, 1, 1500) == 1 && op_recv(rx, &byte, 1, 0) == 1 && byte == 'y');
+    }
     op_close(tx);
     op_close(rx);
 }
@@ -90,6 +97,11 @@ int main(int argc, char **argv) {
             op_socket fd = op_socket_open(family, type == 0 ? SOCK_STREAM : SOCK_DGRAM, 0);
             assert(fd >= 0);
             assert(!op_pin_public_peer(fd, &lan.u.sa, lan.len) && !bound_interface(fd, v6));
+            if (!v6) {
+                op_addr fake;
+                assert(!op_addr_from_text(&fake, "198.18.0.56", 27180));
+                assert(!op_pin_public_peer(fd, &fake.u.sa, fake.len) && !bound_interface(fd, v6));
+            }
             if (type < 2) {
                 int rc = op_pin_public_peer(fd, &peer.u.sa, peer.len);
                 if (physical && !selected) assert(rc < 0 && errno == ENETUNREACH);

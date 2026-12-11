@@ -168,6 +168,7 @@ static int public_peer(const struct sockaddr *sa, op_socklen len) {
     memcpy(&a.u, sa, n);
     a.len = (op_socklen)n;
     op_addr_normalize(&a);
+    if (op_addr_is_fake_ipv4(&a)) return 0;
     if (op_addr_family(&a) == AF_INET && (ntohl(a.u.in.sin_addr.s_addr) & 0xffc00000u) == 0x64400000u)
         return 0; /* 100.64.0.0/10 */
     return op_addr_routable(&a);

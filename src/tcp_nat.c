@@ -428,6 +428,10 @@ static void family_begin(fp_tcp_family *k, const op_addr *gateway, int index,
         k->prepared = 1;
 }
 static void family_add_target(fp_tcp_family *k, const op_addr *address, uint16_t port) {
+    /* A STUN proxy measures its own egress. Keep the separate gateway
+     * targets for signalling, but never treat proxy DNS as a witness. */
+    if (op_addr_is_fake_ipv4(address))
+        return;
     op_addr resolved = *address;
     op_addr_set_port(&resolved, port);
     for (unsigned q = 0; q < k->target_count; ++q)
@@ -879,6 +883,11 @@ fp_tcp_family *fp_tcp_punch_sample_start(const fp_tcp_family *catalog, const op_
         return NULL;
     sample->source = *source;
     sample->source_port = op_addr_port(source);
+    /* A proxy DNS gateway can leave a TUN source on the first socket.
+     * Reuse its port, letting each scoped STUN route choose its own IP. */
+    if (op_addr_family(source) == AF_INET && op_underlay_physical_enabled() &&
+        op_addr_is_fake_ipv4(&catalog->targets[0].address))
+        sample->source.u.in.sin_addr.s_addr = htonl(INADDR_ANY);
     sample->fd = -1;
     for (unsigned i = 0; i < FP_TCP_PROBE_MAX; ++i)
         sample->held[i] = -1;

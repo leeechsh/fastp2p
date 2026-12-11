@@ -23,7 +23,7 @@ static int try_tcp(const char *ip) {
     address_copy(t->peer_text[0], "198.51.100.10");
     json_object *j = json_tokener_parse("{\"v4Pool\":[\"203.0.113.7\"]}");
     assert(j);
-    learn_peer_v4_egress_pool(t, j);
+    learn_peer_v4_egress_pool(c, t, j);
     json_object_put(j);
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
@@ -51,7 +51,158 @@ static int try_tcp(const char *ip) {
     return ok;
 }
 
+static op_addr endpoint(const char *ip, uint16_t port) {
+    op_addr a;
+    assert(!op_addr_from_text(&a, ip, port));
+    return a;
+}
+static int has_endpoint(const op_addr *targets, unsigned n, const char *ip, uint16_t port) {
+    op_addr a = endpoint(ip, port);
+    for (unsigned i = 0; i < n; ++i)
+        if (same_ip(&a, &targets[i]) && op_addr_port(&targets[i]) == port)
+            return 1;
+    return 0;
+}
+
+static void test_egress(void) {
+    fastp2p_client *c = calloc(1, sizeof(*c));
+    assert(c);
+    tunnel *tx = &c->tunnels[0], *rx = &c->tunnels[1];
+    tx->transport = FASTP2P_TRANSPORT_TCP;
+    tx->family = OP_FAM_V4;
+    tx->tcp_mapping = FP_TCP_MAP_STABLE;
+    tx->local_port = 65309;
+    c->gateway_addr[OP_FAM_V4] = endpoint("192.0.2.1", 27183);
+    c->gateway = endpoint("198.18.0.56", 27183);
+    op_addr low = endpoint("198.17.255.255", 1), high = endpoint("198.20.0.0", 1);
+    assert(!op_addr_is_fake_ipv4(&low) && !op_addr_is_fake_ipv4(&high));
+    assert(op_addr_is_fake_ipv4(&c->gateway) && !public_ipv4(&c->gateway));
+    c->stun_count = 2;
+    strcpy(c->stun_host[0], "198.18.0.9");
+    strcpy(c->stun_host[1], "203.0.113.55");
+    c->stun_port[0] = c->stun_port[1] = 3478;
+    udp_stun_resolve_start(c);
+    assert(c->stun_resolve_state[0] == 2 && c->stun_resolve_state[1] == 1);
+    rx->peer_ready[OP_FAM_V4] = 1;
+    rx->mapped_ports[OP_FAM_V4] = 4321;
+    address_copy(rx->mapped_text[OP_FAM_V4], "203.0.113.5");
+    address_copy(rx->peer_text[OP_FAM_V4], "192.0.2.1");
+    assert(!family_usable(c, rx, OP_FAM_V4));
+    address_copy(rx->peer_text[OP_FAM_V4], "198.18.0.56");
+    assert(!family_usable(c, rx, OP_FAM_V4));
+    address_copy(rx->peer_text[OP_FAM_V4], "198.51.100.10");
+    assert(family_usable(c, rx, OP_FAM_V4));
+    fp_tcp_family *cat = &c->tcp_nat.family[OP_FAM_V4];
+    cat->target_count = 3;
+    cat->targets[0].address = c->gateway;
+    cat->targets[1].address = endpoint("203.0.113.55", 3478);
+    cat->targets[2].address = endpoint("203.0.113.56", 3478);
+    op_addr source = endpoint("198.18.0.1", tx->local_port);
+    op_addr first = endpoint("203.0.113.7", 14723);
+    fp_tcp_family *probe = fp_tcp_punch_sample_start(cat, &source, &first);
+    assert(probe && op_addr_port(&probe->source) == tx->local_port);
+    if (op_underlay_physical_enabled())
+        assert(addr_is_unspecified(&probe->source));
+    fp_tcp_punch_sample_free(probe);
+    op_addr votes[FP_TCP_PROBE_MAX];
+    fp_tcp_family sample = {0};
+    sample.samples = 5;
+    sample.source_port = tx->local_port;
+    sample.mapped[0] = endpoint("203.0.113.7", 14723);
+    for (unsigned i = 1; i <= 3; ++i) {
+        sample.mapped[i] = endpoint("198.51.100.10", 6009);
+        sample.local_ports[i] = tx->local_port;
+    }
+    sample.mapped[4] = endpoint("198.51.100.10", 5555);
+    sample.local_ports[4] = 5555; /* another socket */
+    /* A proxy STUN reply may report a real gateway unknown to this side. */
+    sample.target_used[1] = endpoint("198.18.0.8", 3478);
+    assert(tcp_sample_egress(c, tx, &sample, votes) == 3);
+    sample.target_used[1] = endpoint("203.0.113.55", 3478);
+    assert(tcp_sample_egress(c, tx, &sample, votes) == 4);
+    assert(tx->egress_count == 2);
+    tx->pool_addr_count = 3;
+    tx->pool_addrs[0] = endpoint("192.0.2.1", 1234);
+    tx->pool_addrs[1] = endpoint("198.19.255.255", 1234);
+    tx->pool_addrs[2] = endpoint("203.0.113.9", 1234); /* old catalog */
+    json_object *j = json_tokener_parse("{\"fromIP\":\"198.51.100.10\",\"coneNatPort\":6009}");
+    publish_tcp_pool(c, tx, j);
+    assert(json_object_array_length(json_object_object_get(j, "v4Pool")) == 3);
+    assert(json_object_object_get(j, "tcpEgress"));
+    rx->peer_addr = sample.mapped[1];
+    learn_tcp_mapping_client(c, rx, j);
+    op_addr targets[TCP_EGRESS_TARGET_MAX];
+    unsigned n = tcp_egress_targets(c, rx, mono(), 6009, targets);
+    assert(n == 2 && has_endpoint(targets, n, "203.0.113.7", 14723));
+    assert(has_endpoint(targets, n, "198.51.100.10", 6009));
+    json_object_put(j);
+    /* Real STUN observations from the punch socket can disagree with a
+     * proxy's mapping. Never promote a singleton or mismatched ports. */
+    tx->mapped_port = 22104;
+    udp_blade_sample *udp = &tx->udp_sample;
+    udp->blade_count = 3;
+    udp->blade_done[0] = udp->blade_done[1] = udp->blade_done[2] = 1;
+    udp->blade_mapped[0] = endpoint("198.51.100.10", 7020);
+    udp->blade_mapped[1] = endpoint("192.0.2.1", 7020);
+    udp->blade_mapped[2] = udp->blade_mapped[0];
+    assert(!udp_direct_mapping(c, tx, mono()));
+    udp->blade_mapped[2] = endpoint("203.0.113.7", 7021);
+    assert(!udp_direct_mapping(c, tx, mono()) && tx->mapped_port == 22104);
+    op_addr_set_port(&udp->blade_mapped[2], 7020);
+    assert(udp_direct_mapping(c, tx, mono()) && tx->mapped_port == 7020);
+    assert(tx->udp_pool_blade_count == 2 && tx->mapped_ports[OP_FAM_V4] == 7020);
+    assert(!strcmp(tx->mapped_text[OP_FAM_V4], "198.51.100.10"));
+
+    /* The gateway and STUN can see the same address but different ports. */
+    tx->pool_addr_count = 0;
+    sample.mapped[0] = endpoint("198.51.100.10", 14731);
+    for (unsigned i = 1; i <= 3; ++i)
+        op_addr_set_port(&sample.mapped[i], 6027);
+    assert(tcp_sample_egress(c, tx, &sample, votes) == 4);
+    j = json_tokener_parse("{\"fromIP\":\"198.51.100.10\",\"coneNatPort\":6027}");
+    publish_tcp_pool(c, tx, j);
+    assert(!json_object_object_get(j, "v4Pool"));
+    learn_tcp_mapping_client(c, rx, j);
+    n = tcp_egress_targets(c, rx, mono(), 6027, targets);
+    assert(n == 2 && has_endpoint(targets, n, "198.51.100.10", 6027));
+    assert(has_endpoint(targets, n, "198.51.100.10", 14731));
+    assert(op_addr_port(&targets[0]) == 6027);
+    rx->lan = 1;
+    assert(!tcp_egress_targets(c, rx, mono(), 6027, targets));
+    rx->lan = 0;
+    sample.fresh_source = 1;
+    assert(!tcp_sample_egress(c, tx, &sample, votes));
+    assert(!tx->egress_count);
+    json_object_put(j);
+
+    /* A hint cannot add new destinations, privileged ports or duplicate IPs. */
+    j = json_tokener_parse("{\"fromIP\":\"203.0.113.7\",\"tcpEgress\":["
+        "\"203.0.113.9\",6009,0,\"203.0.113.7\",22,0,\"203.0.113.7\",6009,65536,"
+        "\"203.0.113.7\",\"6009\",0,\"203.0.113.7\",6027,6027,\"203.0.113.7\",6028,0]}");
+    learn_tcp_mapping_client(c, rx, j);
+    n = tcp_egress_targets(c, rx, mono(), 6009, targets);
+    assert(n == 1 && has_endpoint(targets, n, "203.0.113.7", 6027));
+    json_object_put(j);
+
+    /* Old peers supply IPs only, sometimes with a per-IP blade port. */
+    j = json_tokener_parse("{\"v4Pool\":[\"192.0.2.1\",\"198.18.0.56\",\"10.0.0.1\",\"203.0.113.7\"],"
+        "\"tcpPoolAddr\":[\"192.0.2.1\",\"198.51.100.10\"],\"tcpPoolSpan\":[2000,2010],"
+        "\"tcpPoolBlades\":[\"192.0.2.1\",6009,0,\"203.0.113.7\",14723,0],"
+        "\"udpPoolBlades\":[\"192.0.2.1\",6009,0,\"203.0.113.7\",6009,0],"
+        "\"symBase\":6009,\"symCount\":128}");
+    learn_tcp_mapping_client(c, rx, j);
+    learn_sym_window_client(c, rx, j);
+    assert(!rx->peer_egress_count && rx->peer_pool_addr_count == 2);
+    assert(rx->peer_udp_blade_count == 1 && rx->peer_blade_count == 1);
+    n = tcp_egress_targets(c, rx, mono(), 6009, targets);
+    assert(n == 2 && has_endpoint(targets, n, "203.0.113.7", 14723));
+    assert(has_endpoint(targets, n, "198.51.100.10", 6009));
+    json_object_put(j);
+    free(c);
+}
+
 int main(void) {
+    test_egress();
     assert(try_tcp("198.51.100.10"));
     assert(!try_tcp("203.0.113.8"));
     int tcp = try_tcp("203.0.113.7");

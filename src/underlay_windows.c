@@ -33,28 +33,41 @@ unsigned fp_default_route_index(int family) {
 op_ssize fp_windows_send_from(op_socket fd, const void *data, size_t size, int flags,
                               const struct sockaddr *peer, op_socklen len, unsigned index) {
     if (size > INT_MAX) { errno = EMSGSIZE; return -1; }
-    int v6 = peer->sa_family == AF_INET6;
+    if (peer->sa_family == AF_INET) {
+        /* IPv4 WSASendMsg with only ipi_ifindex can succeed locally but
+         * yield no mapping reply. Scope sendto instead. A punch socket can
+         * also serve LAN / proxy DNS destinations, so restore its policy. */
+        DWORD previous = 0, selected = htonl(index);
+        op_socklen n = sizeof(previous);
+        if (op_getsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, &previous, &n))
+            return -1;
+        if (previous == index)
+            return op_sendto(fd, data, size, flags, peer, len);
+        if (op_setsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, &selected, sizeof(selected)))
+            return -1;
+        op_ssize sent = op_sendto(fd, data, size, flags, peer, len);
+        int saved = errno;
+        previous = htonl(previous); /* getter returns host order */
+        if (op_setsockopt(fd, IPPROTO_IP, IP_UNICAST_IF, &previous, sizeof(previous)))
+            return -1;
+        errno = saved;
+        return sent;
+    }
     WSABUF buf = {.buf = (char *)data, .len = (ULONG)size};
     union {
         WSACMSGHDR align;
-        char v4[WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
         char v6[WSA_CMSG_SPACE(sizeof(IN6_PKTINFO))];
     } control = {0};
     WSAMSG msg = {.name = (SOCKADDR *)peer, .namelen = len, .lpBuffers = &buf, .dwBufferCount = 1};
-    size_t n = v6 ? sizeof(IN6_PKTINFO) : sizeof(IN_PKTINFO);
+    size_t n = sizeof(IN6_PKTINFO);
     msg.Control.buf = (char *)&control;
     msg.Control.len = (ULONG)WSA_CMSG_SPACE(n);
     WSACMSGHDR *c = WSA_CMSG_FIRSTHDR(&msg);
-    c->cmsg_level = v6 ? IPPROTO_IPV6 : IPPROTO_IP;
-    c->cmsg_type = v6 ? IPV6_PKTINFO : IP_PKTINFO;
+    c->cmsg_level = IPPROTO_IPV6;
+    c->cmsg_type = IPV6_PKTINFO;
     c->cmsg_len = WSA_CMSG_LEN(n);
-    if (v6) {
-        IN6_PKTINFO info = {.ipi6_ifindex = index};
-        memcpy(WSA_CMSG_DATA(c), &info, sizeof(info));
-    } else {
-        IN_PKTINFO info = {.ipi_ifindex = index};
-        memcpy(WSA_CMSG_DATA(c), &info, sizeof(info));
-    }
+    IN6_PKTINFO info = {.ipi6_ifindex = index};
+    memcpy(WSA_CMSG_DATA(c), &info, sizeof(info));
     DWORD sent = 0;
     return WSASendMsg((SOCKET)fd, &msg, flags, &sent, NULL, NULL) == 0 ?
         (op_ssize)sent : op_winsock_error();

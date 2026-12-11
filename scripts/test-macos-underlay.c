@@ -126,6 +126,7 @@ static void public_sockets(int v6) {
 }
 int main(void) {
     const char *local[] = {"127.0.0.1", "192.168.3.2", "100.64.0.1", "100.127.255.255",
+                           "198.18.0.0", "198.19.255.255", "::ffff:198.18.0.56",
                            "::1", "fd7a:115c:a1e0::1", "fe80::1"};
     for (unsigned i = 0; i < sizeof(local) / sizeof(local[0]); ++i) {
         op_addr a = address(local[i]);

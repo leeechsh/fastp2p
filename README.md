@@ -115,6 +115,8 @@ By default, public NAT/STUN probes, TCP hole punching and UDP/QUIC peer traffic 
 
 When the gateway domain resolves to both a normal IPv4 address and an address in `198.18.0.0/15`, the normal address is preferred. If only the latter exists, probes follow the system routes so that TUN programs such as mihomo can handle the fake IP. If the proxy does not forward UDP or rewrites source ports, probes may still fail or measure the proxy's mapping. Add the gateway domain to the proxy's fake-IP exclusion list and compare the results.
 
+On Windows, IPv4 UDP sends to public peers temporarily select the physical adapter with `IP_UNICAST_IF` and then restore the socket's previous setting. The client ignores synthetic STUN destinations. When the gateway resolves to a fake IP, multi-egress UDP probing uses the punch socket itself. If at least two distinct public exits agree on the port and no valid sample conflicts, those endpoints take priority over the proxy mapping. Check `UDP mapping probe` and `UDP direct mapping` in the log to compare them.
+
 For TCP hole punching over multiple egresses, the client sends each public IPv4 address together with the ports measured for this round's local port. Each address keeps at most one preferred and one fallback port. When both sides support the optional `tcpEgress` field, dialing a stable mapping tries these pairs first. Older clients still connect with the original signaling. Known gateway addresses and fake IPs are excluded from the public candidate pool.
 
 | Platform | Default choice |

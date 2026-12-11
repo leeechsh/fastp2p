@@ -475,6 +475,16 @@ int op_addr_equal(const op_addr *a, const op_addr *b) {
                x.u.in6.sin6_scope_id == y.u.in6.sin6_scope_id;
     return 0;
 }
+/* The benchmarking /15 is also used by TUN DNS proxies. A synthetic
+ * destination needs the system route, but is never a public NAT witness. */
+int op_addr_is_fake_ipv4(const op_addr *a) {
+    if (!a)
+        return 0;
+    op_addr x = *a;
+    op_addr_normalize(&x);
+    return x.u.sa.sa_family == AF_INET &&
+           (ntohl(x.u.in.sin_addr.s_addr) & 0xfffe0000u) == 0xc6120000u;
+}
 int op_addr_routable(const op_addr *a) {
     if (!a)
         return 0;

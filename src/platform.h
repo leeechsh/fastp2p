@@ -91,6 +91,7 @@ void op_addr_set_port(op_addr *a, uint16_t port);
 void op_addr_copy(op_addr *dst, const op_addr *src);
 int op_addr_equal(const op_addr *a, const op_addr *b);
 void op_addr_normalize(op_addr *a);
+int op_addr_is_fake_ipv4(const op_addr *a);
 int op_addr_routable(const op_addr *a);
 int op_addr_private(const op_addr *a);
 #define OP_LOCAL_IPV4_MAX 16
