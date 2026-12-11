@@ -1,201 +1,208 @@
-# FastP2P C 客户端 · cslee
+# FastP2P C Client · cslee
 
-桌面托盘和 Linux 终端界面统一称为 **FastPeer**，首版为 **0.1.0**。后台仍为 FastP2P，服务名称、配置目录和自动更新标签保持兼容。
+**English** · [简体中文](README.zh-CN.md)
 
-这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `fastpeer.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
+The desktop tray and the Linux terminal UI are called **FastPeer**. The background service is still FastP2P, and its service name, configuration directory and update tags remain compatible with earlier installs.
 
-[下载客户端](https://github.com/leeechsh/fastp2p/releases/latest) · [查看构建](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
+This fork is based on [windows0041/fastp2p](https://github.com/windows0041/fastp2p) and connects to `fastpeer.cslee.cc:27183` by default. Packages embed only the gateway address and the public CA. You need a 16-digit access token for this gateway; keep it private. The self-hosted gateway has no relay, so if a direct connection fails, no traffic can flow between those two peers.
 
-本项目基于 [OpenP2P](https://github.com/openp2p-cn/openp2p)，在移植到 C 语言的过程中参考并学习了 [EasyTier](https://github.com/EasyTier/EasyTier) 等优秀开源项目的设计。
+[Download](https://github.com/leeechsh/fastp2p/releases/latest) · [Builds](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
 
-项目结合公开的 CGNAT 相关论文与发明专利，用于研究和测试现网环境下的 NAT4 打洞方案。**本项目仅用于计算机网络学习**，欢迎各位大佬提 PR 一起交流进步 `(^ v ^)`。
+The project is based on [OpenP2P](https://github.com/openp2p-cn/openp2p). The C port learned from the design of [EasyTier](https://github.com/EasyTier/EasyTier) and other open-source projects.
 
-> **QQ 交流群**：`1130016201`
+It draws on published CGNAT research and patents to study and test NAT4 hole punching on real networks. **This project is for learning about computer networking only.** Pull requests and discussion are welcome.
 
-## 核心特性
+> **QQ group**: `1130016201`
 
-* **多传输与转发模式**：提供 WSS 信令协调、QUIC（UDP 打洞）、TCP 打洞、中继自动回退、TCP/UDP 端口转发及 SOCKS5 代理。
+## Features
 
-* **端到端加密保护**：隧道帧使用 AES-256-GCM 加密；发起端生成 256 位会话密钥并经网关 TLS 通道送达对端，双向独立派生密钥，接收端维护重放窗口。
+- **Transports and forwarding**: WSS signaling, QUIC over UDP hole punching, TCP hole punching, automatic relay fallback, TCP/UDP port forwarding and a SOCKS5 proxy.
+- **End-to-end encryption**: tunnel frames use AES-256-GCM. The initiator creates a 256-bit session key and sends it to the peer through the gateway's TLS channel. Each direction derives its own key, and the receiver keeps a replay window.
+- **NAT and CGNAT traversal on real networks**: IPv4/IPv6 dual stack, separate mapping and filtering probes for UDP and TCP, sampling and comb sweeps across multiple CGNAT egresses, birthday-paradox and stepped cross punching for symmetric NAT (NAT4), and compensation for background port drift.
+- **Desktop and server builds**: releases provide the tray app for macOS (arm64, x86_64) and Windows x86_64, and the terminal UI for Linux x86_64 and aarch64, each bundled with the matching service. Android, OpenWrt and other architectures can still be built from source but are no longer released. For the C SDK, see `include/fastp2p.h` and `examples/embed.c`.
 
-* **现网 NAT / CGNAT 穿透**：支持 IPv4/IPv6 双栈、UDP/TCP 独立 NAT 映射与过滤探测、多出口 CGNAT 分片采样与梳状扫射、对称 NAT（NAT4）生日悖论与步进交叉打洞及背景端口漂移补偿。
+## Tray and terminal UI
 
-* **桌面与服务器**：Release 提供 macOS（arm64、x86_64）和 Windows x86_64 的托盘版，以及 Linux x86_64、aarch64 的终端界面版，都附带同版本的后台服务。Android、OpenWrt 和其他架构仍可从源码构建，Release 不再提供（C SDK 见 `include/fastp2p.h` 与 `examples/embed.c`）。
+The [Go + NSGo UI](ui/README.md) sets the server and token, connects and disconnects, and shows the link state of peers visible from this device. It is a tray app on macOS and Windows and a terminal UI on Linux.
 
-## 托盘与终端界面
+The service runs as root or LocalSystem; the UI runs as a normal user.
 
-[Go + NSGo 界面](ui/README.md)提供服务器与 Token 配置、连接和断开，以及本机可见对端的链路状态。macOS 和 Windows 是托盘程序，Linux 是终端界面。
+- **Linux**: any local user can view status. Connecting, disconnecting and changing settings need root or membership of the `fastp2p` group.
+- **Windows**: as with Tailscale, the first account to open the tray from the local desktop becomes the owner and can operate the client without UAC. Other accounts can only view. Elevated administrators and members of the local `FastP2P Operators` group can always operate it. See [Windows tray permissions](ui/README.md#windows-托盘权限).
 
-## 安装与运行
+## Install
 
-### macOS 与 Linux
+### macOS and Linux
 
-在终端运行对应命令。脚本会询问 Token，输入时不回显，也可以留空，之后在界面里设置。把末尾的 `bash` 换成 `bash -s -- --dry-run`，就只下载和校验，不申请管理员权限。
+Run the command for your system. The script asks for the token without echoing it; leave it empty to set it later in the UI. Replace the trailing `bash` with `bash -s -- --dry-run` to only download and verify, without asking for administrator rights.
 
 ```bash
-# macOS 13+（Apple Silicon、Intel）：安装 /Applications/FastPeer.app 和后台服务，并打开托盘
+# macOS 13+ (Apple Silicon or Intel): installs /Applications/FastPeer.app and the service, then opens the tray
 curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash
+```
 
-# Linux（x86_64、aarch64，需要 systemd）：安装 fastpeer 和后台服务
+```bash
+# Linux (x86_64 or aarch64, systemd required): installs fastpeer and the service
 curl -fsSL 'https://fastpeer.cslee.cc/linux/install' | bash
 ```
 
-也可以直接传入 Token。请把占位符换成 16 位数字。命令行参数可能被 shell 历史和进程列表记录。
+You can also pass the token directly. Replace the placeholder with your 16 digits. Command-line arguments may be recorded in shell history and the process list.
 
 ```bash
-curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16位接入Token>'
+curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16-digit token>'
 ```
 
-两个入口是同一份脚本（Release 里的 `install.sh`）。它按本机系统和架构下载界面安装包，核对写在脚本里的 SHA-256，再用 sudo 安装：注册后台服务，保留已有配置和节点身份，有 Token 时保存并连接。需要 Bash、curl、sudo，以及 shasum 或 sha256sum；macOS 还要 unzip，Linux 还要 tar、iproute2 和 TUN。其他选项见 [界面说明](ui/README.md#一键安装)。
+Both entry points serve the same script (`install.sh` in the release). It downloads the UI package for your OS and architecture, checks it against the SHA-256 written into the script, and installs it with sudo. It registers the service, keeps any existing configuration and node identity, and saves and connects with the token if one is given. It needs Bash, curl, sudo, and shasum or sha256sum. macOS also needs unzip; Linux also needs tar, iproute2 and TUN support. For more options, see [One-line install](ui/README.md#一键安装).
 
-客户端登录后仍需在网关中分配组网 IP。卸载并保留配置：在安装命令后加 `--uninstall`，加 `--purge` 则一并删除配置。
+After the client signs in, assign it an overlay IP on the gateway. To uninstall and keep the configuration, add `--uninstall` to the install command. Add `--purge` to delete the configuration as well.
 
 ### Windows
 
-以管理员身份打开 PowerShell，运行：
+Open PowerShell as administrator and run:
 
 ```powershell
-& ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
+& ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16-digit token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.3-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+The script (`install.ps1` in the release) downloads `fastpeer-<version>-windows-x86_64.zip`, checks its SHA-256, installs to `C:\Program Files\fastp2p`, installs the service with the token, and opens the tray as the current user. Without `-Token` it asks for one; leave it empty to install only the service and enter the token later in the tray's settings. The programs are not code-signed, so Windows may warn that the publisher is unknown.
 
-### 构建和发布
+## Build and release
 
-`build.yml` 支持手动选分支构建。发布需推送匹配客户端版本的标签 `fastp2p-client-vX.Y.Z-cslee.N`，其中 N 从 1 递增。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。分支构建不发布。
+`build.yml` can be run by hand on any branch; branch builds publish nothing. To publish, push a tag `fastpeer-vX.Y.Z`, where `X.Y.Z` must equal `ui/VERSION` and the `version` in `ui/nsgo.yaml`. If GitHub does not start the run, start it from Actions or run `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`. Older releases used `fastp2p-client-v2.0.204-cslee.N`; those tags still sort before every `fastpeer-v` tag.
 
-每个平台的任务先编译后台程序并测试，再编译界面并用 `ui/scripts/package.py` 打包。所有平台通过后，发布任务上传：
+Pushing to `main` does not start CI. Run the workflow on `main` by hand and let it pass before tagging, so that problems such as Windows-only test failures show up before a release.
 
-| 文件 | 用途 |
+Each platform job builds and tests the service, then builds the UI and packages it with `ui/scripts/package.py`. When every platform passes, the release job uploads:
+
+| File | Contents |
 | --- | --- |
-| `fastpeer-0.1.3-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
-| `fastpeer-0.1.3-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
-| `fastpeer-0.1.3-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
-| `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
-| `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
-| `SHA256SUMS.txt` | 所有文件的摘要 |
+| `fastpeer-<version>-macos-{arm64,x86_64}.zip` | FastPeer.app with the service inside |
+| `fastpeer-<version>-windows-x86_64.zip` | Tray `fastpeer.exe` and service `fastp2p.exe` |
+| `fastpeer-<version>-linux-{x86_64,aarch64}.tar.gz` | Terminal UI `fastpeer` and a statically linked `fastp2p` |
+| `fastp2p-macos-*`, `fastp2p-linux-static-*`, `fastp2p-windows-x86_64.exe` | The service binaries from the packages above, for gateway-driven updates |
+| `install.sh`, `install.ps1` | Install scripts with this release's digests written in |
+| `SHA256SUMS.txt` | Digests of all files |
 
-域名入口使用经验证的固定版本，发布后单独更新。不要将接入 Token 或网关私钥放入 CI。
+The install URLs on the gateway domain serve a verified, pinned release and are updated separately after each release. Never put access tokens or the gateway's private key into CI.
 
-**配置文件参考**：可查阅仓库中的 `config.example.json`（端口转发）与 `config.socks5.example.json`（SOCKS5 代理）。
+**Example configuration**: `config.example.json` (port forwarding) and `config.socks5.example.json` (SOCKS5 proxy).
 
-### 手动更新和网关更新
+## Updates
 
-**完整安装**使用同一个更新程序处理本机确认与网关通知。Windows、macOS 托盘及 Linux TUI 选择「检查更新」，也可以用 `fastpeer update --check`。安装、确认和回退命令见[三端更新说明](ui/README.md#客户端更新)。已有 0.1.2 及更早的安装需要先用含新更新程序的安装脚本覆盖安装一次。旧版收到网关命令只会替换核心。
+### Manual and gateway-driven updates
 
-本机确认后，更新程序再次从 GitHub 核对目标标签。网关也只能指定正式版标签和任务 ID，不能指定下载地址、校验值、命令、目录或回退版本。更新程序核对整包与独立核心的大小和摘要，检查服务标签、控制 ABI、配置兼容性和界面版本。macOS 会检查应用包签名结构。验证通过才暂停服务并替换应用、更新程序与核心。配置和身份文件不在替换范围内。
+A **full install** uses one updater for both local checks and gateway notices. Choose "Check for updates" in the Windows or macOS tray or the Linux TUI, or run `fastpeer update --check`. For install, confirm and rollback commands, see [Client updates](ui/README.md#客户端更新). Installs from 0.1.2 or earlier must first be reinstalled once with an install script that includes the new updater. Older versions only replace the core when the gateway asks them to update.
 
-系统安装目录内的 `.fastpeer-state` 用于排他锁、临时文件和上一版快照。重启后，本机状态接口须连续 5 秒报告目标版本，并满足原连接意图。原来要求连接的设备须登录网关，主动断开的设备须保持停止。90 秒内未满足、替换中断或启动失败会触发整套恢复。恢复依赖服务管理器与安装目录可用，恢复失败时保留 `pending` 和备份。断电或更新进程被强杀后，下一次进入更新程序的安装流程会先尝试恢复。更新期间隧道会短暂中断。健康检查不验证任意两台设备间的打洞成功率。
+After you confirm locally, the updater checks the target tag against GitHub again. The gateway can only name a release tag and a job ID; it cannot supply a download URL, digest, command, directory or rollback version. The updater checks the size and digest of both the package and the standalone core, and verifies the service tag, control ABI, configuration compatibility and UI version. On macOS it also checks the app bundle's signature structure. Only after all checks pass does it pause the service and replace the app, the updater and the core. Configuration and identity files are never replaced.
 
-#### 仅安装核心的兼容路径
+`.fastpeer-state` in the system install directory holds the exclusive lock, temporary files and a snapshot of the previous version. After a restart, the local status interface must report the target version for 5 consecutive seconds and match the previous connection intent: a device that was set to connect must sign in to the gateway, and one that was disconnected must stay stopped. If that does not happen within 90 seconds, or the replacement is interrupted, or the service fails to start, the whole set is restored. Recovery needs the service manager and install directory to be usable; if it fails, `pending` and the backup are kept. After a power loss or a killed update, the next run of the updater's install flow tries to recover first. Tunnels drop briefly during an update. The health check does not test whether hole punching works between any two devices.
 
-正式版 CLI 支持管理员在网关的“客户端更新”页面选择设备、确认重启后通知升级。客户端自行查询 [固定仓库的最新正式版](https://github.com/leeechsh/fastp2p/releases/latest)，仅接受与通知完全一致、且比当前标签更新的版本。按主版本、次版本、补丁和 cslee 编号逐项比较。用 `fastp2p --release-tag` 查看完整标签。普通本地构建显示 `development`，不接受远程更新。可在客户端服务环境中设置 `FASTP2P_DISABLE_GITHUB_UPDATE=1` 并重启服务以停用。
+### Core-only compatibility path
 
-- 支持 macOS arm64、x86_64，Linux x86_64、aarch64，以及已安装为系统服务的 Windows x64。未安装整包更新程序时，网关更新只替换后台程序。armv7、riscv64、mips64el 等平台的 Release 已不再提供文件，网关页面会显示“最新版没有这个平台的文件”。Android 和嵌入式 SDK 不接受此指令。
-- 客户端使用公共 TLS 信任链访问 GitHub API、GitHub 下载地址和发行文件 CDN，无需网关代下载。Linux 需安装系统 CA 证书。网络受限、API 限流或查不到对应文件时拒绝升级。每台客户端最多同时下载一份，发起后有 60 秒冷却。
-- 安装前核对 GitHub API 中的文件大小和 SHA-256，拒绝额外的下载地址、摘要、脚本和降级指令。文件通过校验后再运行其 `--release-tag` 核对目标版本。校验依赖 GitHub 的发布权限和构建流程，未使用独立的离线签名密钥。
-- 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 沿用核心启动试用与恢复机制，Windows 由服务更新助手完成替换和启动检查。旧版本是否支持启动失败回退取决于其自身实现。
-- GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从界面安装包中提取固定路径的常规文件，以原来的文件名附加到 Release，并检查每个文件都包含目标标签。
+Release builds of the CLI accept an upgrade notice from the gateway after an administrator selects the device on the gateway's "Client updates" page and allows a restart. The client then queries the [latest release of this repository](https://github.com/leeechsh/fastp2p/releases/latest) itself, and accepts it only if its tag matches the notice exactly and is newer than the current tag. Run `fastp2p --release-tag` to see the full tag. Local builds report `development` and refuse remote updates. To disable this, set `FASTP2P_DISABLE_GITHUB_UPDATE=1` in the service environment and restart the service.
 
-### 公网打洞使用哪个网络出口？
+Because the client only accepts the release marked Latest, a client can only be updated to the current Latest release.
 
-公网 NAT/STUN 探测、TCP 打洞和 UDP/QUIC 对端流量默认按 IPv4、IPv6 分别选出口。共享 UDP 端口按报文选接口，仍可接收局域网数据。网关登录（WSS）、普通应用转发、回环、私网和共享地址段 `100.64.0.0/10` 沿用原有路由。
+- Supported on macOS arm64 and x86_64, Linux x86_64 and aarch64, and Windows x64 installed as a service. Without the full-package updater, a gateway update replaces only the service binary. Releases no longer include armv7, riscv64, mips64el and similar platforms, and the gateway page shows that the latest release has no file for them. Android and the embedded SDK ignore update notices.
+- The client reaches the GitHub API, GitHub downloads and the release CDN through the public TLS trust chain; the gateway does not download anything for it. Linux needs the system CA certificates. The update is refused if the network is restricted, the API is rate-limited, or no matching file is found. Each client downloads at most one file at a time, with a 60-second cooldown after each attempt.
+- Before installing, the client checks the file size and SHA-256 from the GitHub API, and rejects extra download URLs, digests, scripts and downgrades. After the file passes, the client runs its `--release-tag` to confirm the target version. Verification relies on GitHub release permissions and the build workflow; there is no separate offline signing key.
+- Tunnels drop briefly during the replacement; the configuration and identity are kept. macOS and Linux use the core's start-up trial and recovery. On Windows, the service update helper replaces the binary and checks that it starts. Whether an older version can roll back a failed start depends on that version.
+- Tagged builds in GitHub Actions write the version in automatically. The release script extracts the service binary from a fixed path in each UI package, attaches it to the release under its original name, and checks that every file contains the target tag.
 
-| 平台 | 默认选择 |
+## Which network interface does hole punching use?
+
+By default, public NAT/STUN probes, TCP hole punching and UDP/QUIC peer traffic pick an outbound interface separately for IPv4 and IPv6. The shared UDP port picks the interface per packet and still receives LAN traffic. Gateway sign-in (WSS), normal application forwarding, loopback, private ranges and the shared range `100.64.0.0/10` keep the system routes.
+
+When the gateway domain resolves to both a normal IPv4 address and an address in `198.18.0.0/15`, the normal address is preferred. If only the latter exists, probes follow the system routes so that TUN programs such as mihomo can handle the fake IP. If the proxy does not forward UDP or rewrites source ports, probes may still fail or measure the proxy's mapping. Add the gateway domain to the proxy's fake-IP exclusion list and compare the results.
+
+For TCP hole punching over multiple egresses, the client sends each public IPv4 address together with the ports measured for this round's local port. Each address keeps at most one preferred and one fallback port. When both sides support the optional `tcpEgress` field, dialing a stable mapping tries these pairs first. Older clients still connect with the original signaling. Known gateway addresses and fake IPs are excluded from the public candidate pool.
+
+| Platform | Default choice |
 | --- | --- |
-| macOS | 从该地址族的默认路由选择 Wi-Fi 或以太网接口。 |
-| Linux / OpenWrt | 选择主路由表中 metric 最低的可用 WAN 默认路由，支持物理网卡及常见 VLAN、网桥、PPPoE 等三层出口。IPv6 源前缀路由需在该接口上有匹配的本机地址。 |
-| Windows | 从已连接的硬件接口中，选择默认路由 metric 与接口 metric 之和最小的出口。 |
-| Android 应用 | 分别选择有对应默认路由的非 VPN 网络，优先当前活动网络。独占连接使用 Android 的网络句柄，共享 UDP 报文指定接口。 |
+| macOS | The Wi-Fi or Ethernet interface of that address family's default route. |
+| Linux / OpenWrt | The usable WAN default route with the lowest metric in the main table. Physical NICs and common layer-3 egresses such as VLANs, bridges and PPPoE are supported. IPv6 source-prefix routes need a matching local address on that interface. |
+| Windows | Among connected hardware interfaces, the one with the lowest sum of default-route metric and interface metric. |
+| Android app | For each family, a non-VPN network with a default route, preferring the active network. Exclusive connections use Android network handles; shared UDP packets specify the interface. |
 
-出口变化后，客户端会在当前打洞尝试结束后重新探测 NAT。找不到合适的出口或系统禁止绑定时，该族的公网尝试会失败。此功能不修改系统路由、防火墙或 mihomo 配置。Linux 仅在其他策略表中配置 WAN、Windows 仅有虚拟网卡、或有意让打洞经过 VPN 时，可改用系统路由。
+When the egress changes, the client probes NAT again after the current punching attempt ends. If no suitable egress exists or the system forbids binding, public attempts for that family fail. This feature does not change system routes, firewall rules or mihomo configuration. If Linux has the WAN only in another policy table, Windows has only virtual adapters, or you want punching to go through a VPN, use the system routes instead:
 
-- macOS、Linux/OpenWrt、Windows 可在启动**客户端进程**前设置环境变量 `FASTP2P_UNDERLAY=system`。作为服务运行时，应设置服务进程的环境。
-- Android 应用可在接入配置的 `network` 对象中设置 `"UnderlayRouting": "system"`；下次启动生效。使用 Android C SDK 自行嵌入时，可在执行 start/step 的线程调用 `fastp2p_android_set_underlay_network` 指定网络。未调用的宿主沿用系统路由。
+- On macOS, Linux/OpenWrt and Windows, set `FASTP2P_UNDERLAY=system` before starting the **client process**. When it runs as a service, set it in the service's environment.
+- In the Android app, set `"UnderlayRouting": "system"` in the `network` object of the access configuration; it takes effect at the next start. When embedding the Android C SDK, call `fastp2p_android_set_underlay_network` on the thread that runs start/step to choose a network. Hosts that do not call it use the system routes.
 
-## 查看日志
+## Logs
 
-| 平台 | 实时日志命令 | 
-| ----- | ----- | 
-| **Linux** | `tail -f /tmp/fastp2p/fastp2p.log` | 
-| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastp2p\fastp2p.log" -Wait` | 
-| **Android** | `tail -f /data/user/0/top.fastp2p.cclient/cache/fastp2p/fastp2p.log` | 
-| **macOS** | `tail -f ~/Library/Logs/fastp2p.log` | 
+| Platform | Follow the log |
+| --- | --- |
+| **Linux** | `tail -f /tmp/fastp2p/fastp2p.log` |
+| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastp2p\fastp2p.log" -Wait` |
+| **Android** | `tail -f /data/user/0/top.fastp2p.cclient/cache/fastp2p/fastp2p.log` |
+| **macOS** | `tail -f ~/Library/Logs/fastp2p.log` |
 
 ## SD-WAN
 
-SD-WAN 通过虚拟网卡（Linux 下为 TUN 接口 `fastp2p0`）在 FastP2P 的 QUIC 隧道中传输 IPv4 流量，只要两端具备到网关及对端的 IPv6 路径即可组建 IPv4 虚拟局域网。默认虚拟网段为 `10.3.2.0/24`，每个节点手动分配唯一虚拟地址；两端使用同一 FastP2P 账号下的节点名，并在各自配置中列出对端。
+SD-WAN carries IPv4 traffic through FastP2P's QUIC tunnels over a virtual adapter (the TUN interface `fastp2p0` on Linux). As long as both ends have an IPv6 path to the gateway and to each other, they can form an IPv4 virtual LAN. The default overlay range is `10.3.2.0/24`, and each node is given a unique address by hand. Both ends use node names under the same FastP2P account and list each other in their configuration.
 
-### 平台依赖与权限
+### Platform requirements
 
-| 平台 | 依赖与说明 | 
-| ----- | ----- | 
-| **Linux** | 需要 `root` 权限及内核 `tun` 模块，支持共享子网。安装脚本会自动检测依赖与 TUN 创建权限，缺失时提示并退出。 | 
-| **Windows (x86_64)** | 单文件 EXE 已内置官方签名的 Wintun 驱动；安装为 Windows 服务后，可在网关控制台将设备加入 SD-WAN 并分配虚拟 IPv4。 | 
-| **Android** | 已获取 `root`（`su`）权限时直接使用内核 `tun` 模块；无 `root` 权限时自动调用系统 VPN 接口。 |
-| **macOS** | 使用系统内置 `utun`（自动分配空闲 `utunN`），需要 `root` 权限以创建虚拟网卡并配置 IP / 路由，无需额外驱动。 | 
+| Platform | Requirements |
+| --- | --- |
+| **Linux** | Root and the kernel `tun` module; shared subnets are supported. The install script checks the dependencies and the right to create a TUN device, and exits with a message if something is missing. |
+| **Windows (x86_64)** | The single EXE includes the officially signed Wintun driver. After installing as a Windows service, add the device to SD-WAN and assign its IPv4 address in the gateway console. |
+| **Android** | With root (`su`), the kernel `tun` module is used directly. Without root, the system VPN API is used. |
+| **macOS** | Uses the built-in `utun` (a free `utunN` is picked automatically). Root is needed to create the adapter and set addresses and routes; no extra driver is required. |
 
-### 子网路由
+### Subnet routes
 
-* `LocalRoutes` 用于声明本机负责转发的子网，所声明网段必须从本机可达。
+- `LocalRoutes` declares the subnets this node forwards. They must be reachable from this node.
+- The TUN interface carries unicast IPv4 and installs only the peer addresses and subnet routes in the configuration.
+- For direct IPv6 connections, allow the peer to reach this node's UDP service port.
+- If traffic goes through a relay, the relay node must also run a client with SD-WAN support.
+- **Forwarding and SNAT**: when `LocalRoutes` is set, Linux turns on `net.ipv4.ip_forward=1` and sets up forwarding and SNAT through `iptables` (both `iptables-legacy` and `iptables-nft`) or `nftables`. The rules are removed when the client stops; `ip_forward` is left on. macOS sets `net.inet.ip.forwarding=1` (left on) and sets up SNAT in the built-in `com.apple/fastp2p` PF sub-anchor with `pfctl -E/-X`. The rules are cleared and the PF reference released when the client stops. If switching between Wi-Fi and Ethernet changes the outbound interface, restart the client or push SD-WAN again to refresh.
+- **Self-check and fallback**: run `fastp2p --check-sdwan` to check TUN and permissions on this device. If SD-WAN fails to start, the client logs the error and keeps running port forwarding and SOCKS5. Transient failures are retried with a backoff from 30 s to 600 s.
 
-* TUN 接口支持单播 IPv4，仅安装配置中指定的对端地址及子网路由。
+## Service port and public mapping
 
-* 使用 IPv6 直连时，需放行对端访问本节点的 UDP 业务端口。
+- **OpenWrt fw4** can open the current service port temporarily for specific source IPv4 addresses. By default the administrator configures the WAN inbound rules. To let the client manage it, add `procd_set_param env FASTP2P_FW4_SOURCES=192.0.2.10,198.51.100.20` to the OpenWrt procd service script before `procd_close_instance`, replacing the example addresses with the real public egress addresses of trusted peers, and restart the service. Up to 16 comma-separated IPv4 addresses are allowed; ranges and wildcards are not. Other devices behind the same public egress can also reach the port.
 
-* 若流量经中继转发，中继节点也必须运行支持 SD-WAN 的客户端。
+  The client only inserts its rule before `jump reject_from_wan` in the standard `inet fw4 input_wan` chain, keeping the management rules above it. It opens only the TCP listener and the enabled UDP listener, not the dynamic punching ports. It checks and renews every 30 seconds and cleans up on a normal stop; after a crash the source set expires within 90 seconds. UCI is never changed. If your zones or rules differ from the standard layout, configure the firewall yourself.
+- **Port selection**: the client picks a free port in `1024–9999` based on the device identity. TCP and UDP use the same port number, and so do IPv4 and IPv6.
+- **Conflict fallback**: if the configured port is in use or reserved, the client picks another port in `1024–9999` that is free for both TCP and UDP and reports it to the gateway. The next start tries the configured port first again. If the configured port can only be bound for TCP, the device details show TCP and QUIC uses hole punching instead.
+- **Public IPv4 mapping**: when the router's WAN address equals the public IPv4 the client detected, the device details show the external TCP/UDP ports of the current lease under "Public IPv4 mapping" and update them with the lease. Whether inbound traffic actually arrives still depends on the firewall.
 
-* **转发与 SNAT**：配置了 `LocalRoutes` 时，Linux 会自动开启 `net.ipv4.ip_forward=1` 并优先通过 `iptables`（兼容 `iptables-legacy` 与 `iptables-nft`）或 `nftables` 自动配置转发放行与 SNAT（客户端停止时自动清理规则，不回滚 `ip_forward`）；macOS 会自动设置 `net.inet.ip.forwarding=1`（不回滚）并通过内置 `com.apple/fastp2p` PF 子 anchor + `pfctl -E/-X` 自动配置 SNAT（客户端停止时自动清空规则并释放 PF 引用计数；若切换 Wi-Fi/有线导致出接口变化，重启或重新下发 SD-WAN 即可刷新）。
+## NAT types and how they are shown
 
-* **自检与降级**：可执行 `fastp2p --check-sdwan` 检查本机 TUN 与权限依赖。若启动时 SD-WAN 初始化失败，客户端会记录详细错误并降级继续运行端口转发 / SOCKS5；对瞬时故障会自动按 30 s → 600 s 退避重试。
+The console shows separate UDP and TCP NAT types. **Do not read one as the other.**
 
-## 业务端口与公网映射
+| Column | Field | Based on |
+| --- | --- | --- |
+| `UDP` | `natLevel` (0–7) | Mapping probe plus public or self-hosted STUN filtering probe |
+| `TCP` | `tcpNatLevel` (1–4) | Mapping probe plus **call-back SYN** filtering probe |
 
-* **OpenWrt fw4** 支持按来源 IPv4 临时放行当前业务监听端口。默认由管理员配置 WAN 入站规则。若要交给客户端管理，可在 OpenWrt 的 procd 服务脚本中、`procd_close_instance` 之前添加 `procd_set_param env FASTP2P_FW4_SOURCES=192.0.2.10,198.51.100.20`，将示例地址替换为可信对端的实际公网出口，重启服务生效。最多填写 16 个逗号分隔的 IPv4 地址，不支持网段或通配符。共享公网出口下的其他设备也能到达该端口。
+### UDP: `natLevel` values
 
-  客户端仅在标准 `inet fw4 input_wan` 链的 `jump reject_from_wan` 前加入规则，保留前面的管理策略。仅放行 TCP 和已启用的 UDP 监听，不放行动态打洞端口。每 30 秒检查并续期，正常停止时清理，异常退出后来源集合最多 90 秒过期。不会改写 UCI。自定义区域或规则布局不匹配时请自行配置防火墙。
+| Value | Meaning |
+| --- | --- |
+| `1` / `2` / `3` | Full cone / address-restricted / port-restricted (only when the filtering probe gives clear evidence) |
+| `4` | Symmetric NAT (the mapping changes with the destination, so filtering is not probed) |
+| `5` | Cone NAT whose filtering could not be determined (no guess is made) |
+| `6` | **No NAT**: the address STUN reports equals the local address |
+| `7` | No NAT, but all unsolicited inbound traffic is dropped (symmetric UDP firewall) |
+| `0` | Not measured |
 
-* **端口选择**：客户端在 `1024–9999` 范围内按设备身份选择可用端口，TCP 与 UDP 共用同一端口号，IPv4 与 IPv6 同样共用该端口。
+### TCP: `tcpNatLevel` values and the call-back probe
 
-* **冲突回退**：若指定端口已被占用或被系统保留，客户端会在 `1024–9999` 中重新挑选一个 TCP/UDP 均可用的端口并上报网关；下次启动仍优先尝试原配置端口。若指定端口仅能绑定 TCP，设备详情会显示 TCP，QUIC 则改走打洞建链。
+| Value | Meaning |
+| --- | --- |
+| `1` | Both call-backs succeed (no external filtering) |
+| `2` | Only the call-back from a new port on the same IP succeeds (address-restricted) |
+| `3` | Neither call-back succeeds (port-restricted) |
+| `4` | Symmetric mapping (changes with the destination) |
 
-* **公网 IPv4 映射**：当路由器 WAN 地址与客户端探测到的公网 IPv4 一致时，设备详情的「公网 IPv4 映射」会展示当前租约对应的外部 TCP/UDP 端口并随租约更新（实际入站可达性仍取决于防火墙策略）。
+STUN's `CHANGE-REQUEST` does not work for TCP, so FastP2P uses real call-back SYNs. The client dials out from **one local port** to create a mapping and keeps listening on it. The probe server then calls back from **another port on the same IP** and from **another public IP**, and the handshake results give the filtering type. The server is set with `network.TCPNatProbe`, for example `"stun.fastp2p.top:3479"`.
 
-## NAT 等级的来源与显示
+- Until the probe finishes, the column stays empty and the console shows the mapping behavior instead ("stable mapping" or "mapping varies with destination"). It never reports a type it has not measured.
+- If a UDP or TCP filtering probe ends without a result, the client clears that protocol's previous filtering type at once and retries after 30 seconds.
 
-控制台展示的 UDP 与 TCP NAT 等级是两套独立结论，**请勿混读**：
+## License
 
-| 列 | 字段 | 判定依据 | 
-| ----- | ----- | ----- | 
-| `UDP` | `natLevel` (0–7) | 映射探测 + 公共 / 自建 STUN 过滤探测 | 
-| `TCP` | `tcpNatLevel` (1–4) | 映射探测 + **回调 SYN** 过滤探测 | 
-
-### UDP：`natLevel` 取值说明
-
-| 值 | 含义 | 
-| ----- | ----- | 
-| `1` / `2` / `3` | 全锥 / 地址受限 / 端口受限（仅在过滤探测有明确证据时给出） | 
-| `4` | 对称 NAT（映射随目标变化，过滤探测已无意义） | 
-| `5` | 锥形 NAT，但过滤策略无法判定（不猜测） | 
-| `6` | **无 NAT**：STUN 返回的映射地址与本机地址一致 | 
-| `7` | 无 NAT 但入站过滤全丢（对称 UDP 防火墙） | 
-| `0` | 未测得 | 
-
-### TCP：`tcpNatLevel` 取值与回调原理
-
-| 值 | 含义 | 
-| ----- | ----- | 
-| `1` | 两次回调均通（无外部过滤） | 
-| `2` | 仅同 IP 新端口回调通（地址受限） | 
-| `3` | 两次回调均不通（端口受限） | 
-| `4` | 映射对称（随目标变化） | 
-
-由于 STUN 的 `CHANGE-REQUEST` 不适用于 TCP，FastP2P 采用真实回调 SYN 探测：客户端使用**同一本地端口**先拨出建立映射并保持监听，再由探测服务器分别从**同 IP 的另一端口**与**另一个公网 IP**回连，根据握手结果判定过滤等级（配置项 `network.TCPNatProbe`，例如 `"stun.fastp2p.top:3479"`）。
-
-* 探测尚未完成时该列留空，控制台回退显示映射语义（`映射稳定` / `映射随目标`），不会谎报等级。
-
-* 当 UDP 或 TCP 过滤探测刷新后仍无结论时，客户端会立即清除该协议的旧过滤等级，并在 30 秒后重试。
-
-## 开源许可
-
-详见仓库根目录的 [LICENSE](https://www.google.com/search?q=LICENSE) 文件。
+MIT. See [LICENSE](LICENSE).
