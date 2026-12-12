@@ -1,4 +1,4 @@
-"""Build the Windows PE version resource for the tray (MinGW binutils)."""
+"""Build the Windows PE icon and version resources for the tray (MinGW binutils)."""
 from pathlib import Path
 import re
 import subprocess
@@ -9,7 +9,9 @@ version = (ui / 'VERSION').read_text().strip()
 if not re.fullmatch(r'\d+\.\d+\.\d+', version):
     raise SystemExit('invalid FastPeer version')
 numbers = version.replace('.', ',') + ',0'
-resource = f'''1 VERSIONINFO
+icon = (ui / 'assets' / 'fastpeer.ico').as_posix()
+resource = f'''1 ICON "{icon}"
+1 VERSIONINFO
 FILEVERSION {numbers}
 PRODUCTVERSION {numbers}
 FILEOS 0x40004

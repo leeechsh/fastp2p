@@ -84,9 +84,12 @@ def main():
             shutil.copy2(args.core, bins / 'fastp2p')
             for b in bins.iterdir():
                 b.chmod(0o755)
+            resources = app / 'Contents' / 'Resources'
+            resources.mkdir()
+            shutil.copy2(UI / 'assets' / 'AppIcon.icns', resources / 'AppIcon.icns')
             (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(dict(
                 CFBundleIdentifier='top.fastpeer.control', CFBundleDisplayName='FastPeer', CFBundleName='FastPeer',
-                CFBundleExecutable='fastpeer', CFBundlePackageType='APPL',
+                CFBundleExecutable='fastpeer', CFBundleIconFile='AppIcon', CFBundlePackageType='APPL',
                 CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                 LSMinimumSystemVersion='13.0', LSUIElement=True, NSHighResolutionCapable=True)))
             if subprocess.run(['codesign', '--verify', bins / 'fastp2p'], stderr=subprocess.DEVNULL).returncode:
