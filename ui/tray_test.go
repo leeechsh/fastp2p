@@ -153,3 +153,25 @@ func TestTrayIcon(t *testing.T) {
 		t.Error("bad ICO accepted")
 	}
 }
+
+// The tray restarts only after a different program has settled at its path.
+func TestReplacedWatch(t *testing.T) {
+	old := programStamp{1, time.Unix(1, 0)}
+	next := programStamp{2, time.Unix(2, 0)}
+	w := &replacedWatch{start: old}
+	for i, c := range []struct {
+		stamp programStamp
+		ok    bool
+		want  bool
+	}{
+		{old, true, false},
+		{programStamp{}, false, false},                  // mid-swap: the path is missing
+		{next, true, false},                             // first sight of the new program
+		{programStamp{3, time.Unix(3, 0)}, true, false}, // still changing
+		{programStamp{3, time.Unix(3, 0)}, true, true},
+	} {
+		if got := w.poll(c.stamp, c.ok); got != c.want {
+			t.Fatalf("poll %d: %v", i, got)
+		}
+	}
+}

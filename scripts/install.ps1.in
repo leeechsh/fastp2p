@@ -142,6 +142,30 @@ function Update-LoginEntry {
         }
     }
 }
+# Start menu and desktop entries for every user, as an all-users install has.
+function Set-Shortcuts {
+    param(
+        [string[]]$folders = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+    )
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in $folders) {
+        if (-not $folder -or -not (Test-Path -LiteralPath $folder)) { continue }
+        $link = $shell.CreateShortcut((Join-Path $folder 'FastPeer.lnk'))
+        $link.TargetPath = $tray
+        $link.WorkingDirectory = $dir
+        $link.IconLocation = "$tray,0"
+        $link.Description = 'FastPeer'
+        $link.Save()
+    }
+}
+function Remove-Shortcuts {
+    param(
+        [string[]]$folders = @([Environment]::GetFolderPath('CommonPrograms'), [Environment]::GetFolderPath('CommonDesktopDirectory'))
+    )
+    foreach ($folder in $folders) {
+        if ($folder) { Remove-Item -LiteralPath (Join-Path $folder 'FastPeer.lnk') -Force -ErrorAction SilentlyContinue }
+    }
+}
 
 if ($Uninstall -or $Purge) {
     $installed = Join-Path $dir 'fastp2p.exe'
@@ -150,6 +174,7 @@ if ($Uninstall -or $Purge) {
     if ($Purge) { [void](Invoke-Core $installed 'uninstall') }
     else { [void](Invoke-Core $installed 'uninstall --keep-config') }
     Remove-Item -Force -ErrorAction SilentlyContinue $tray, $legacyTray, $worker
+    Remove-Shortcuts
     Remove-Item -LiteralPath (Join-Path $dir '.fastpeer-state') -Recurse -Force -ErrorAction SilentlyContinue
     if ($Purge) { Write-Host 'Uninstalled. Settings and node identity were deleted.' } else { Write-Host 'Uninstalled. Settings and node identity were kept.' }
     return
@@ -210,6 +235,7 @@ try {
     Copy-Item -Force -LiteralPath $ui -Destination $tray
     Copy-Item -Force -LiteralPath $ui -Destination $worker
     Update-LoginEntry
+    Set-Shortcuts
     Remove-Item -LiteralPath $legacyTray -Force -ErrorAction SilentlyContinue
     # Start the tray as the signed-in user, not with this window's administrator rights.
     Start-Process -FilePath explorer.exe -ArgumentList "`"$tray`""
@@ -217,6 +243,7 @@ try {
     Write-Host ''
     Write-Host 'FastPeer is installed.'
     Write-Host "  Tray program: $tray (running, in the notification area)"
+    Write-Host '  Shortcuts: FastPeer in the Start menu and on the desktop'
     Write-Host '  Standard users can view status and peers without elevation.'
     if (-not $Token) { Write-Host '  To change settings, run the tray as administrator or use a FastPeer Operators account.' }
     Write-Host '  Uninstall: run the install command again with -Uninstall or -Purge'

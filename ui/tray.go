@@ -40,6 +40,7 @@ func purge(cx *core.Scope, m *model) {
 
 func trayApp(cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
+	restartWhenReplaced(cx)
 	m := newModel(cx)
 	settings := func() {
 		title := "FastPeer · 连接设置"

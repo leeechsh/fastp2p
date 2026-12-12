@@ -81,3 +81,28 @@ try {
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
+
+# Shortcuts go to temporary folders here, never the real Start menu or desktop.
+$dir = 'C:\Program Files\fastpeer'
+foreach ($name in 'Set-Shortcuts', 'Remove-Shortcuts') {
+    $fn = [regex]::Match($script, "(?ms)^function $name \{.*?^\}").Value
+    if (-not $fn) { throw "$name missing" }
+    . ([scriptblock]::Create($fn))
+}
+$folders = @(1, 2) | ForEach-Object { Join-Path ([IO.Path]::GetTempPath()) ('fastpeer-shortcut-' + [guid]::NewGuid().ToString('N')) }
+$folders | ForEach-Object { New-Item -ItemType Directory -Path $_ | Out-Null }
+try {
+    Set-Shortcuts $folders
+    Set-Shortcuts $folders
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in $folders) {
+        $link = $shell.CreateShortcut((Join-Path $folder 'FastPeer.lnk'))
+        if ($link.TargetPath -ne $tray -or $link.WorkingDirectory -ne $dir -or $link.IconLocation -ne "$tray,0") {
+            throw "Wrong shortcut in $folder"
+        }
+    }
+    Remove-Shortcuts $folders
+    if ($folders | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'FastPeer.lnk') }) { throw 'Shortcut left after uninstall' }
+} finally {
+    $folders | ForEach-Object { Remove-Item -LiteralPath $_ -Recurse -Force -ErrorAction SilentlyContinue }
+}
