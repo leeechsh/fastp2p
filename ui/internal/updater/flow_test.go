@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
+
 	"errors"
 	"io"
 	"net/http"
@@ -26,7 +26,7 @@ func TestUpdateFlow(t *testing.T) {
 	const next = "fastpeer-v1.0.1"
 	before := client
 	t.Cleanup(func() { client = before })
-	for _, source := range []string{"manual", "gateway", "changed-latest", "offline", "invalid-profile", "login-timeout"} {
+	for _, source := range []string{"manual", "gateway", "changed-latest", "offline", "gateway-unreachable", "invalid-profile", "login-timeout"} {
 		t.Run(source, func(t *testing.T) {
 			l := layout{dir: t.TempDir(), core: "fastp2p", ui: "fastpeer", helper: "fastpeer-update"}
 			l.profile = l.path("config.conf")
@@ -67,8 +67,7 @@ func TestUpdateFlow(t *testing.T) {
 			if err := zipper.Close(); err != nil {
 				t.Fatal(err)
 			}
-			no := false
-			meta, _ := json.Marshal(metadata{next, &no, &no, []asset{assetOf(archive, buf.Bytes()), assetOf(binary, []byte(core))}})
+			meta, pub := signTest(t, testIndex(next, assetOf(archive, buf.Bytes()), assetOf(binary, []byte(core))))
 			requests := 0
 			client = &http.Client{Transport: transport(func(q *http.Request) (*http.Response, error) {
 				requests++
@@ -105,6 +104,9 @@ func TestUpdateFlow(t *testing.T) {
 					if online != wanted || probe(l.path(l.core), "--release-tag") != tag {
 						t.Fatal("wrong activation")
 					}
+					if source == "gateway-unreachable" && !ready(control.Status{State: "reconnecting", ReleaseTag: tag, Wanted: true}, tag, wanted, false) {
+						t.Fatal("offline gateway blocked activation")
+					}
 					if source == "login-timeout" {
 						return errors.New("timeout")
 					}
@@ -115,7 +117,7 @@ func TestUpdateFlow(t *testing.T) {
 			if source == "changed-latest" {
 				target = "fastpeer-v1.1.1"
 			}
-			lookup := func(ctx context.Context) (Release, error) { return latestFor(ctx, "linux-x86_64") }
+			lookup := func(ctx context.Context) (Release, error) { return latestFor(ctx, "linux-x86_64", pub) }
 			err := l.install(target, status, life, notify, lookup)
 			if source == "invalid-profile" || source == "changed-latest" || source == "login-timeout" {
 				if err == nil || probe(l.path(l.core), "--release-tag") != old || probe(l.path(l.ui), "--version") != "FastPeer 1.0.0" {

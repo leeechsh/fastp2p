@@ -153,17 +153,23 @@ type lifecycle struct {
 	ready       func(string, bool) error
 }
 
-func ready(s control.Status, tag string, wanted bool) bool {
-	return s.ReleaseTag == tag && s.Wanted == wanted && ((wanted && s.State == "online") || (!wanted && s.State == "stopped"))
+func ready(s control.Status, tag string, wanted, requireLogin bool) bool {
+	if s.ReleaseTag != tag || s.Wanted != wanted || s.Error != "" {
+		return false
+	}
+	if !wanted {
+		return s.State == "stopped"
+	}
+	return s.State == "online" || (!requireLogin && (s.State == "connecting" || s.State == "reconnecting"))
 }
 
-func (l layout) healthy(tag string, wanted bool) error {
+func (l layout) healthy(tag string, wanted, requireLogin bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	var since time.Time
 	for ctx.Err() == nil {
 		s, err := l.client().Get(ctx)
-		if err == nil && ready(s, tag, wanted) {
+		if err == nil && ready(s, tag, wanted, requireLogin) {
 			if since.IsZero() {
 				since = time.Now()
 			}
@@ -297,7 +303,10 @@ func (l layout) cleanup() {
 // Caller holds the per-installation OS lock across download, activation,
 // readiness and recovery. Only local administrators may select "rollback".
 func (l layout) apply(target string, notify func() error) error {
-	life := l.lifecycle()
+	// A gateway order is acknowledged over its control connection. Manual
+	// updates use local service readiness even during a gateway outage.
+	requireLogin := notify != nil
+	life := l.lifecycle(func(tag string, wanted bool) error { return l.healthy(tag, wanted, requireLogin) })
 	if _, e := os.Lstat(l.state("pending")); e == nil {
 		if err := l.restore(life); err != nil {
 			return fmt.Errorf("恢复中断的更新失败：%w", err)
@@ -347,7 +356,10 @@ func (l layout) install(target string, status control.Status, life lifecycle, no
 		}
 	} else {
 		r, err := lookup(context.Background())
-		if err != nil || r.Tag != target {
+		if err != nil {
+			return errors.Join(errMetadata, err)
+		}
+		if r.Tag != target {
 			return errMetadata
 		}
 		ui := prefix + strings.TrimPrefix(probe(l.path(l.helper), "--version"), "FastPeer ")

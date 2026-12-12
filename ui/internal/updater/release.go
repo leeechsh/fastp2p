@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,25 +20,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/leeechsh/fastp2p/ui/internal/manifest"
 	"github.com/leeechsh/fastp2p/ui/internal/service"
 )
 
 const (
-	repo   = "leeechsh/fastp2p"
-	latest = "https://api.github.com/repos/" + repo + "/releases/latest"
+	repo   = manifest.Repository
+	latest = manifest.Latest
 	prefix = "fastpeer-v"
 	limit  = 128 << 20
 )
 
-type asset struct {
-	Name, State, Digest string
-	Size                int64
-}
-type metadata struct {
-	Tag               string `json:"tag_name"`
-	Draft, Prerelease *bool
-	Assets            []asset
-}
+type asset = manifest.Asset
 type Release struct {
 	Tag           string
 	archive, core asset
@@ -53,37 +45,18 @@ func platform() string {
 	target := map[string]string{"darwin/amd64": "macos-x86_64", "darwin/arm64": "macos-arm64", "windows/amd64": "windows-x86_64", "linux/amd64": "linux-x86_64", "linux/arm64": "linux-aarch64"}
 	return target[runtime.GOOS+"/"+runtime.GOARCH]
 }
-func names(tag, target string) (string, string) {
-	root := "fastpeer-" + strings.TrimPrefix(tag, prefix) + "-" + target
-	switch {
-	case strings.HasPrefix(target, "linux-"):
-		return root + ".tar.gz", "fastp2p-linux-static-" + strings.TrimPrefix(target, "linux-")
-	case strings.HasPrefix(target, "windows-"):
-		return root + ".zip", "fastp2p-" + target + ".exe"
-	default:
-		return root + ".zip", "fastp2p-" + target
-	}
-}
-func parse(data []byte, target string) (Release, error) {
-	var m metadata
-	if json.Unmarshal(data, &m) != nil || m.Draft == nil || m.Prerelease == nil || *m.Draft || *m.Prerelease || !validTag(m.Tag) || target == "" {
-		return Release{}, errors.New("无法确认 GitHub 正式版或系统架构")
-	}
+func names(tag, target string) (string, string) { return manifest.Names(tag, target) }
+
+func releaseFor(m manifest.Index, target string) (Release, error) {
 	r := Release{Tag: m.Tag, platform: target}
 	archive, core := names(m.Tag, target)
 	for _, a := range m.Assets {
-		if a.Name != archive && a.Name != core {
-			continue
+		switch a.Name {
+		case archive:
+			r.archive = a
+		case core:
+			r.core = a
 		}
-		dest := &r.archive
-		if a.Name == core {
-			dest = &r.core
-		}
-		sum, err := hex.DecodeString(strings.TrimPrefix(a.Digest, "sha256:"))
-		if err != nil || len(sum) != 32 || !strings.HasPrefix(a.Digest, "sha256:") || dest.Name != "" || a.State != "uploaded" || a.Size <= 0 || a.Size > limit {
-			return Release{}, errors.New("发行文件重复或缺少有效校验信息")
-		}
-		*dest = a
 	}
 	if r.archive.Name == "" || r.core.Name == "" {
 		return Release{}, errors.New("此版本没有当前平台的完整安装包")
@@ -91,17 +64,9 @@ func parse(data []byte, target string) (Release, error) {
 	return r, nil
 }
 
-func redirect(req *http.Request, via []*http.Request) error {
-	u := req.URL
-	if len(via) != 1 || via[0].URL.Host != "github.com" || u.Scheme != "https" || u.Host != "release-assets.githubusercontent.com" || u.User != nil {
-		return errors.New("不允许的下载地址")
-	}
-	return nil
-}
-
 var client = &http.Client{
 	Transport:     &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, DisableCompression: true},
-	CheckRedirect: redirect,
+	CheckRedirect: manifest.Redirect,
 }
 
 func open(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -122,9 +87,9 @@ func open(ctx context.Context, url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 func Latest(ctx context.Context) (Release, error) {
-	return latestFor(ctx, platform())
+	return latestFor(ctx, platform(), manifest.PublicKey)
 }
-func latestFor(ctx context.Context, target string) (Release, error) {
+func latestFor(ctx context.Context, target, publicKey string) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	body, err := open(ctx, latest)
@@ -132,11 +97,15 @@ func latestFor(ctx context.Context, target string) (Release, error) {
 		return Release{}, err
 	}
 	defer body.Close()
-	data, err := io.ReadAll(io.LimitReader(body, (2<<20)+1))
-	if err != nil || len(data) > 2<<20 {
+	data, err := io.ReadAll(io.LimitReader(body, manifest.MaxSize+1))
+	if err != nil || len(data) > manifest.MaxSize {
 		return Release{}, errors.New("读取发行信息失败")
 	}
-	return parse(data, target)
+	index, err := manifest.Verify(data, publicKey)
+	if err != nil {
+		return Release{}, err
+	}
+	return releaseFor(index, target)
 }
 
 func (r Release) Available(core, ui string) (bool, error) {

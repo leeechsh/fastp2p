@@ -5,6 +5,7 @@ Use a draft until every asset uploads. No third-party publishing action or PAT i
 needed in Actions: the release job receives contents:write for GITHUB_TOKEN.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ import re
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,7 +30,7 @@ def digest(path):
 CLIENT_MUSL_ARCHES = ('x86_64', 'aarch64')
 CLIENT_SOURCE_PATHS = (
     'common', 'src', 'include', 'cmake', 'platform', 'deps.lock.json', 'CMakeLists.txt', 'ui',
-    'scripts/install.sh.in', 'scripts/install.ps1.in', 'scripts/render_installer.py',
+    'scripts/install.sh.in', 'scripts/install.ps1.in', 'scripts/render_installer.py', 'scripts/publish-release.py',
 )
 UI_VERSION = (Path(__file__).resolve().parents[1] / 'ui' / 'VERSION').read_text().strip()
 GUI_PREFIX = f'fastpeer-{UI_VERSION}-'
@@ -97,6 +99,43 @@ def prepare(kind, incoming, output):
         for path in sorted(result):
             stream.write(digest(path) + '  ' + path.name + '\n')
     return result + [checksum]
+
+# The public key is compiled into both consumers. Refuse to publish a release
+# that they cannot verify, including when the Actions secret is misconfigured.
+PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'ui/internal/manifest/release.pub'
+BRIDGE_CORES = ('fastp2p-macos-arm64', 'fastp2p-macos-x86_64', 'fastp2p-linux-static-x86_64',
+                'fastp2p-linux-static-aarch64', 'fastp2p-windows-x86_64.exe')
+
+
+def signed_index(tag, files, key_pem, public_key=PUBLIC_KEY, openssl='openssl'):
+    if not key_pem:
+        raise RuntimeError('Missing FASTPEER_RELEASE_SIGNING_KEY')
+    if not re.fullmatch(r'fastpeer-v(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}', tag):
+        raise RuntimeError('Invalid stable FastPeer version')
+    expected = {name for target in GUI_TARGETS for name in (gui_archive(target), core_asset(target)[1])}
+    if len(files) != len(expected) or {p.name for p in files} != expected:
+        raise RuntimeError('Incomplete release for signing')
+    if any(not 0 < p.stat().st_size <= LIMIT for p in files):
+        raise RuntimeError('Invalid release asset size')
+    assets = [dict(name=p.name, size=p.stat().st_size, digest='sha256:' + digest(p)) for p in files]
+    payload = json.dumps(dict(schema=1, repository='leeechsh/fastp2p', tag=tag,
+                              assets=assets, cslee9_cores=BRIDGE_CORES),
+                         sort_keys=True, separators=(',', ':')).encode()
+    with tempfile.TemporaryDirectory() as tmp:
+        key = Path(tmp) / 'signing.pem'
+        with key.open('xb') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(key_pem.encode())
+        derived = subprocess.check_output([openssl, 'pkey', '-in', key, '-pubout'])
+        if derived.strip() != public_key.read_bytes().strip():
+            raise RuntimeError('Signing key does not match the embedded FastPeer public key')
+        message = Path(tmp) / 'payload'
+        message.write_bytes(payload)
+        signature = subprocess.check_output([openssl, 'pkeyutl', '-sign', '-rawin',
+                                             '-inkey', key, '-in', message])
+    return json.dumps(dict(payload=base64.b64encode(payload).decode(),
+                           signature=base64.b64encode(signature).decode())) + '\n'
+
 
 class GitHub:
     def __init__(self, repository, token):
@@ -218,7 +257,7 @@ def publish(kind, files, repository, sha, ref, ref_type, run_id, token, explicit
     # GitHub has one "Latest" badge per repository and it belongs to the newest
     # client. The gateway is a server component: publishing it must never take the
     # badge away from the client release that users download.
-    newest = kind == 'client'
+    newest = kind == 'client' and tag.startswith('fastpeer-v')
     release = api.request('/releases/' + str(release['id']),
                           {'draft': False, 'prerelease': not stable,
                            'make_latest': 'true' if stable and newest else 'false'},
@@ -250,6 +289,7 @@ def main():
     p.add_argument('--prepare-only', action='store_true')
     p.add_argument('--tag')
     args = p.parse_args()
+    signing_key = os.environ.pop("FASTPEER_RELEASE_SIGNING_KEY", None)
     files = prepare(args.kind, args.input, args.output)
     tag = args.tag or (os.environ.get('GITHUB_REF_NAME') if os.environ.get('GITHUB_REF_TYPE') == 'tag' else None)
     if tag:
@@ -263,6 +303,12 @@ def main():
         installers[0].write_text(shell, encoding='utf-8')
         installers[1].write_text(powershell, encoding='ascii')  # see install.ps1.in
         subprocess.run(['bash', '-n', str(installers[0])], check=True)
+        if tag.startswith('fastpeer-v'):
+            if tag != 'fastpeer-v' + UI_VERSION:
+                raise RuntimeError('Tag does not match ui/VERSION')
+            index = args.output / 'update.json'
+            index.write_text(signed_index(tag, files[:-1], signing_key), encoding='ascii')
+            installers.append(index)
         with manifest.open('a', encoding='utf-8') as stream:
             for installer in installers:
                 stream.write(digest(installer) + '  ' + installer.name + '\n')

@@ -1,5 +1,7 @@
 """Check the exact GitHub assets consumed by installers and the client without publishing."""
+import base64
 import hashlib
+import json
 import io
 import os
 from pathlib import Path
@@ -67,6 +69,37 @@ class ReleaseAssets(unittest.TestCase):
             bad = subprocess.run(args, capture_output=True)
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn(b'Release tag missing', bad.stderr)
+
+    def test_signed_release_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            openssl = os.environ.get('OPENSSL_EXE', 'openssl')
+            key = subprocess.check_output([openssl, 'genpkey', '-algorithm', 'ED25519'])
+            pub = root / 'test.pub'
+            pub.write_bytes(subprocess.check_output([openssl, 'pkey', '-pubout'], input=key))
+            tag = 'fastpeer-v' + UI_VERSION
+            files = []
+            for target in PACKAGE['GUI_TARGETS']:
+                for name in (PACKAGE['gui_archive'](target), PACKAGE['core_asset'](target)[1]):
+                    path = root / name
+                    path.write_bytes(name.encode())
+                    files.append(path)
+            sign = PACKAGE['signed_index']
+            with self.assertRaisesRegex(RuntimeError, 'Missing'):
+                sign(tag, files, None, pub, openssl)
+            with self.assertRaisesRegex(RuntimeError, 'match'):
+                sign(tag, files, key.decode(), PACKAGE['PUBLIC_KEY'], openssl)
+            env = json.loads(sign(tag, files, key.decode(), pub, openssl))
+            payload = root / 'payload'
+            sig = root / 'signature'
+            payload.write_bytes(base64.b64decode(env['payload']))
+            sig.write_bytes(base64.b64decode(env['signature']))
+            subprocess.run([openssl, 'pkeyutl', '-verify', '-pubin', '-inkey', pub, '-rawin',
+                            '-in', payload, '-sigfile', sig], check=True, stdout=subprocess.DEVNULL)
+            index = json.loads(payload.read_bytes())
+            self.assertEqual(index['tag'], tag)
+            self.assertEqual(index['assets'], [dict(name=p.name, size=p.stat().st_size,
+                             digest='sha256:' + hashlib.sha256(p.read_bytes()).hexdigest()) for p in files])
 
     def test_reject_links_and_missing_cores(self):
         with tempfile.TemporaryDirectory() as tmp:

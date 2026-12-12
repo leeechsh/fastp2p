@@ -163,8 +163,21 @@ func TestHealthRequiresRunningReleaseAndIntent(t *testing.T) {
 		{"failed", "new", true, false}, {"stopped", "new", false, true}, {"online", "new", false, false},
 	} {
 		s := control.Status{State: test.state, ReleaseTag: test.tag, Wanted: test.wanted}
-		if ready(s, "new", test.wanted) != test.ok || ready(s, "new", !test.wanted) {
+		if ready(s, "new", test.wanted, true) != test.ok || ready(s, "new", !test.wanted, true) {
 			t.Fatal(test)
+		}
+	}
+}
+
+func TestManualHealthWithGatewayUnavailable(t *testing.T) {
+	for _, state := range []string{"connecting", "reconnecting"} {
+		s := control.Status{State: state, ReleaseTag: "new", Wanted: true}
+		if !ready(s, "new", true, false) || ready(s, "new", true, true) || ready(s, "old", true, false) {
+			t.Fatal(state)
+		}
+		s.Error = "login rejected"
+		if ready(s, "new", true, false) {
+			t.Fatal("accepted explicit failure")
 		}
 	}
 }

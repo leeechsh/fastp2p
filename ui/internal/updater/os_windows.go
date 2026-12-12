@@ -77,7 +77,7 @@ func detach(helper, tag, id string) error {
 	}
 	return cmd.Process.Release()
 }
-func (l layout) lifecycle() lifecycle {
+func (l layout) lifecycle(ready func(string, bool) error) lifecycle {
 	change := func(target svc.State) error {
 		m, err := mgr.Connect()
 		if err != nil {
@@ -114,5 +114,5 @@ func (l layout) lifecycle() lifecycle {
 		}
 		return errors.New("服务未能切换状态")
 	}
-	return lifecycle{func() error { return change(svc.Stopped) }, func() error { return change(svc.Running) }, l.healthy}
+	return lifecycle{ready: ready, stop: func() error { return change(svc.Stopped) }, start: func() error { return change(svc.Running) }}
 }

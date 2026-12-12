@@ -293,7 +293,8 @@ static unsigned __stdcall worker(void *arg) {
 enum { FETCH_VERIFIED = 42, FETCH_METADATA, FETCH_DOWNLOAD, FETCH_VERIFY, FETCH_APPLY };
 
 int fp_github_fetch_child(const char *tag) {
-    if (!fp_github_enabled() || !fp_github_newer(tag, fp_release_tag()) ||
+    if (!strncmp(fp_release_tag(), "fastpeer-v", 10) || !fp_github_enabled() ||
+        !fp_github_newer(tag, fp_release_tag()) ||
         curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return FETCH_METADATA;
     fp_github_job job = {0};
     snprintf(job.tag, sizeof(job.tag), "%s", tag);
@@ -446,7 +447,9 @@ fp_github_job *fp_github_start(json_object *order) {
     job->id=op_integer(order,"upgradeId");
     strcpy(job->tag,string_field(order,"tag"));
     int bundle=start_bundle(job);
-    if (bundle<0) { free(job); return NULL; }
+    /* FastPeer installations require the signed package updater. A missing
+     * helper must never downgrade the order to the legacy core-only path. */
+    if (bundle<0 || (!bundle && !strncmp(fp_release_tag(),"fastpeer-v",10))) { free(job); return NULL; }
     if (bundle) return job;
 #ifdef _WIN32
     job->thread=(HANDLE)_beginthreadex(NULL,0,worker,job,0,NULL);

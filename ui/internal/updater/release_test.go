@@ -4,44 +4,83 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/leeechsh/fastp2p/ui/internal/manifest"
 )
 
 func assetOf(name string, b []byte) asset {
-	return asset{Name: name, Size: int64(len(b)), State: "uploaded", Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(b))}
+	return asset{Name: name, Size: int64(len(b)), Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(b))}
+}
+func testIndex(tag string, override ...asset) manifest.Index {
+	m := manifest.Index{Schema: 1, Repository: repo, Tag: tag}
+	for _, target := range []string{"macos-arm64", "macos-x86_64", "linux-x86_64", "linux-aarch64", "windows-x86_64"} {
+		a, c := names(tag, target)
+		for _, name := range []string{a, c} {
+			value := assetOf(name, []byte(name))
+			for _, o := range override {
+				if o.Name == name {
+					value = o
+				}
+			}
+			m.Assets = append(m.Assets, value)
+		}
+	}
+	return m
+}
+func signTest(t *testing.T, m manifest.Index) ([]byte, string) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string][]byte{"payload": payload, "signature": ed25519.Sign(key, payload)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data, string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
 func TestRejectRelease(t *testing.T) {
-	no, yes := false, true
-	a, b := names("fastpeer-v1.2.3", "windows-x86_64")
-	m := metadata{"fastpeer-v1.2.3", &no, &no, []asset{assetOf(a, []byte("archive")), assetOf(b, []byte("core"))}}
+	const tag = "fastpeer-v1.2.3"
 	for _, tc := range []struct {
 		name   string
-		change func(*metadata)
+		change func(*manifest.Index)
 	}{
-		{"missing", func(d *metadata) { d.Assets = d.Assets[:1] }},
-		{"duplicate", func(d *metadata) { d.Assets = append(d.Assets, d.Assets[0]) }},
-		{"large", func(d *metadata) { d.Assets[0].Size = limit + 1 }},
-		{"digest", func(d *metadata) { d.Assets[1].Digest = "sha256:abc" }},
-		{"draft", func(d *metadata) { d.Draft = &yes }},
-		{"pre", func(d *metadata) { d.Prerelease = &yes }},
-		{"path", func(d *metadata) { d.Tag += "/evil" }},
+		{"missing", func(m *manifest.Index) { m.Assets = m.Assets[:1] }},
+		{"duplicate", func(m *manifest.Index) { m.Assets = append(m.Assets, m.Assets[0]) }},
+		{"large", func(m *manifest.Index) { m.Assets[0].Size = limit + 1 }},
+		{"digest", func(m *manifest.Index) { m.Assets[0].Digest = "sha256:abc" }},
+		{"repository", func(m *manifest.Index) { m.Repository = "other/repo" }},
+		{"schema", func(m *manifest.Index) { m.Schema++ }},
+		{"path", func(m *manifest.Index) { m.Tag += "/evil" }},
 	} {
-		d := m
-		d.Assets = append([]asset{}, m.Assets...)
-		tc.change(&d)
-		data, _ := json.Marshal(d)
-		if _, err := parse(data, "windows-x86_64"); err == nil {
+		m := testIndex(tag)
+		tc.change(&m)
+		data, pub := signTest(t, m)
+		if _, err := manifest.Verify(data, pub); err == nil {
 			t.Fatal(tc.name)
 		}
 	}
-	r := Release{Tag: m.Tag}
+	r := Release{Tag: tag}
 	if ok, err := r.Available("fastpeer-v1.2.2", r.Tag); !ok || err != nil {
 		t.Fatal("core behind")
 	}
@@ -56,8 +95,55 @@ func TestRejectRelease(t *testing.T) {
 	for _, dest := range []string{"http://release-assets.githubusercontent.com/a", "https://release-assets.githubusercontent.com.bad/a", "https://evil@release-assets.githubusercontent.com/a"} {
 		req, _ := http.NewRequest("GET", dest, nil)
 		from, _ := http.NewRequest("GET", "https://github.com/x", nil)
-		if redirect(req, []*http.Request{from}) == nil {
+		if manifest.Redirect(req, []*http.Request{from}) == nil {
 			t.Fatal(dest)
+		}
+	}
+}
+
+func TestManifestAuthenticity(t *testing.T) {
+	index := testIndex("fastpeer-v1.2.3")
+	data, pub := signTest(t, index)
+	if _, err := manifest.Verify(data, manifest.PublicKey); err == nil {
+		t.Fatal("trusted a foreign signer")
+	}
+	var env map[string][]byte
+	if err := json.Unmarshal(data, &env); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"payload", "signature"} {
+		env[field][0] ^= 1
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = manifest.Verify(raw, pub); err == nil {
+			t.Fatal("accepted tampered", field)
+		}
+		env[field][0] ^= 1
+	}
+	raw, _ := json.Marshal(index)
+	if _, err := manifest.Verify(raw, pub); err == nil {
+		t.Fatal("accepted unsigned index")
+	}
+}
+func TestManifestRedirectChain(t *testing.T) {
+	request := func(url string) *http.Request {
+		r, err := http.NewRequest("GET", url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	first := request(latest)
+	tagged := request("https://github.com/" + repo + "/releases/download/fastpeer-v1.2.3/update.json")
+	cdn := request("https://release-assets.githubusercontent.com/a")
+	if manifest.Redirect(tagged, []*http.Request{first}) != nil || manifest.Redirect(cdn, []*http.Request{first, tagged}) != nil {
+		t.Fatal("legitimate release redirect refused")
+	}
+	for _, url := range []string{"https://github.com/other/repo/releases/download/fastpeer-v1.2.3/update.json", tagged.URL.String() + ".exe", tagged.URL.String() + "?next=evil"} {
+		if manifest.Redirect(request(url), []*http.Request{first}) == nil {
+			t.Fatal(url)
 		}
 	}
 }
@@ -98,13 +184,11 @@ func TestPackageDownload(t *testing.T) {
 				t.Fatal(err)
 			}
 			a, b := names("fastpeer-v1.2.3", "windows-x86_64")
-			no := false
-			m := metadata{"fastpeer-v1.2.3", &no, &no, []asset{assetOf(a, data.Bytes()), assetOf(b, []byte("fastp2p.exe"))}}
+			core := assetOf(b, []byte("fastp2p.exe"))
 			if variant == "wrong-core" {
-				m.Assets[1] = assetOf(b, []byte("mismatch"))
+				core = assetOf(b, []byte("mismatch"))
 			}
-			info, _ := json.Marshal(m)
-			r, err := parse(info, "windows-x86_64")
+			r, err := releaseFor(testIndex("fastpeer-v1.2.3", assetOf(a, data.Bytes()), core), "windows-x86_64")
 			if err != nil {
 				t.Fatal(err)
 			}

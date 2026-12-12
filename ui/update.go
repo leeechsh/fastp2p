@@ -43,7 +43,7 @@ func checkUpdate(ctx context.Context) (string, string, error) {
 	return r.Tag, text, nil
 }
 
-const updateComplete = "核心和界面已替换，服务正常。请重新打开界面以加载新版本。"
+const updateComplete = "核心和界面已替换，本机服务已就绪。请重新打开界面以加载新版本。"
 
 func updateCLI(args []string, in io.Reader, out, stderr io.Writer) int {
 	f := flag.NewFlagSet("update", flag.ContinueOnError)

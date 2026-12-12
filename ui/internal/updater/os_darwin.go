@@ -20,7 +20,7 @@ func elevate(helper, tag string) error {
 func detach(helper, tag, id string) error {
 	return command("/bin/launchctl", "submit", "-l", "top.fastpeer.update."+id, "--", helper, "--supervise-update", tag, id)
 }
-func (l layout) lifecycle() lifecycle {
+func (l layout) lifecycle(ready func(string, bool) error) lifecycle {
 	ctl := func(args ...string) error { return command("/bin/launchctl", args...) }
 	loaded := func() bool { return ctl("print", "system/top.fastpeer") == nil }
 	stop := func() error {
@@ -38,5 +38,5 @@ func (l layout) lifecycle() lifecycle {
 		return errors.New("后台服务无法停止")
 	}
 	start := func() error { return ctl("bootstrap", "system", "/Library/LaunchDaemons/top.fastpeer.plist") }
-	return lifecycle{stop, start, l.healthy}
+	return lifecycle{ready: ready, stop: stop, start: start}
 }
