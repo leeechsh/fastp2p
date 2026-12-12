@@ -89,11 +89,17 @@ func trayApp(cx *core.Scope) {
 					rows = append(rows, desktop.MenuItem{Label: "更新后台服务…", Disabled: busy, OnSelect: install})
 				}
 			}
-			manage := []desktop.MenuItem{
-				{Label: installLabel(v) + "…", Disabled: busy, OnSelect: install},
-				{Label: "卸载，保留配置…", Disabled: busy || !v.Installed, OnSelect: func() { m.manage(service.Uninstall) }},
-				{Label: "卸载并删除配置…", Disabled: busy || !v.Installed, OnSelect: func() { purge(cx, m) }},
+			var manage []desktop.MenuItem
+			if v.Installed {
+				manage = append(manage,
+					desktop.MenuItem{Label: "启动后台服务", Disabled: busy, OnSelect: func() { m.manage(service.Start) }},
+					desktop.MenuItem{Label: "停止后台服务", Disabled: busy, OnSelect: func() { m.manage(service.Stop) }},
+					desktop.MenuItem{Separator: true})
 			}
+			manage = append(manage,
+				desktop.MenuItem{Label: installLabel(v) + "…", Disabled: busy, OnSelect: install},
+				desktop.MenuItem{Label: "卸载，保留配置…", Disabled: busy || !v.Installed, OnSelect: func() { m.manage(service.Uninstall) }},
+				desktop.MenuItem{Label: "卸载并删除配置…", Disabled: busy || !v.Installed, OnSelect: func() { purge(cx, m) }})
 			rows = append(rows, nodes,
 				desktop.MenuItem{Label: "连接设置…", OnSelect: settings},
 				desktop.MenuItem{Separator: true},

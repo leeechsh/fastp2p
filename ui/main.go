@@ -14,13 +14,14 @@ import (
 )
 
 type model struct {
-	owner     *core.Scope
-	client    control.Client
-	state     *core.Signal[control.Status]
-	notice    *core.Signal[string]
-	busy      *core.Signal[bool]
-	svc       *core.Signal[service.State]
-	updateTag *core.Signal[string]
+	owner      *core.Scope
+	client     control.Client
+	state      *core.Signal[control.Status]
+	notice     *core.Signal[string]
+	busy       *core.Signal[bool]
+	svc        *core.Signal[service.State]
+	updateTag  *core.Signal[string]
+	inspection uint64 // ignore older inspections that complete after a management operation
 }
 
 func initialModel(cx *core.Scope, state control.Status) *model {
@@ -56,16 +57,24 @@ var (
 
 // refresh inspects the installation off the interface thread: it reads files.
 func (m *model) refresh() {
+	m.inspection++
+	generation := m.inspection
 	check := inspect
 	go func() {
 		s := check()
-		m.owner.Post(func() { m.svc.Set(s) })
+		m.owner.Post(func() {
+			if m.inspection == generation {
+				m.svc.Set(s)
+			}
+		})
 	}()
 }
 
 var serviceDone = map[service.Action]string{
 	// The watch, not a successful installer exit, determines availability.
 	service.Install:   "",
+	service.Start:     "后台服务已启动",
+	service.Stop:      "后台服务已停止，配置和节点身份已保留",
 	service.Uninstall: "后台服务已卸载，配置和节点身份已保留",
 	service.Purge:     "后台服务、配置和节点身份已删除",
 }
@@ -88,6 +97,7 @@ func (m *model) manage(a service.Action) {
 		s := check()
 		m.owner.Post(func() {
 			m.busy.Set(false)
+			m.inspection++
 			m.svc.Set(s)
 			switch {
 			case errors.Is(err, service.ErrCanceled):
@@ -111,7 +121,7 @@ func message(m *model) string {
 	if n := m.notice.Get(); n != "" {
 		return n
 	}
-	if s.State == "unavailable" && v.Checked && !v.Installed {
+	if s.State == "unavailable" && v.Checked && (!v.Installed || v.Stopped) {
 		return ""
 	}
 	return s.Error
@@ -122,10 +132,15 @@ func serviceText(v service.State, s control.Status) string {
 		return "正在检查后台服务"
 	case !v.Installed:
 		return "后台服务未安装。安装服务和创建虚拟网卡需要管理员权限。"
+	case v.Stopped && s.State == "unavailable":
+		return "后台服务已停止，可以重新启动。"
 	case v.Outdated:
 		return "后台服务与本程序附带的版本不同，可以更新。"
 	case s.State == "unavailable":
 		return "后台服务已注册，正在重试本机控制连接。"
+	}
+	if s.State != "" && s.State != "loading" {
+		return "后台服务正在运行"
 	}
 	return "后台服务已安装"
 }
@@ -163,6 +178,9 @@ func (m *model) send(cx *core.Scope, r control.Request, done func()) {
 func stateText(s control.Status, v service.State) string {
 	if s.State == "unavailable" && v.Checked && !v.Installed {
 		return "后台服务未安装"
+	}
+	if s.State == "unavailable" && v.Stopped {
+		return "后台服务已停止"
 	}
 	label := map[string]string{"loading": "正在读取服务状态", "unavailable": "无法连接本机控制接口", "stopped": "已断开", "connecting": "正在连接网关", "online": "已登录网关", "reconnecting": "正在重新连接", "failed": "连接失败"}[s.State]
 	if s.Node != "" {
@@ -284,6 +302,12 @@ func screen(cx *core.Scope, m *model) core.Node {
 		},
 			Then: func(*core.Scope) core.Node {
 				return core.View{Class: "gap-2", Children: []core.Node{
+					core.Show{When: func() bool { return m.svc.Get().Installed }, Then: func(*core.Scope) core.Node {
+						return core.View{Class: "flex-row gap-2", Children: []core.Node{
+							button("service-start", func() string { return "启动后台服务" }, func() { m.manage(service.Start) }),
+							button("service-stop", func() string { return "停止后台服务" }, func() { m.manage(service.Stop) }),
+						}}
+					}},
 					core.View{Class: "flex-row gap-2", Children: []core.Node{
 						button("service", func() string { return installLabel(m.svc.Get()) }, func() { m.manage(service.Install) }),
 						button("uninstall", func() string { return "卸载后台服务" }, func() { m.manage(service.Uninstall) })}},

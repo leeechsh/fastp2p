@@ -18,8 +18,9 @@ func installed() layout {
 	}
 	return l
 }
-func privileged() bool { return os.Geteuid() == 0 }
-func quiet(*exec.Cmd)  {}
+func (l layout) rename(src, dst string) error { return os.Rename(src, dst) }
+func privileged() bool                        { return os.Geteuid() == 0 }
+func quiet(*exec.Cmd)                         {}
 func trusted(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {

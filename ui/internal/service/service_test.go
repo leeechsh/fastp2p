@@ -22,13 +22,13 @@ func TestBundledAndCommand(t *testing.T) {
 	if Bundled() != "" {
 		t.Fatal("a directory is not a program")
 	}
-	if got, want := Command(core, Install), "sudo '"+dir+"/it'\\''s core' setup-service"; got != want {
+	if got, want := sudoCommand(core, Install.args()), "sudo '"+dir+"/it'\\''s core' setup-service"; got != want {
 		t.Fatalf("got %s", got)
 	}
-	if got := Command("/p", Uninstall); got != "sudo '/p' uninstall --keep-config" {
+	if got := sudoCommand("/p", Uninstall.args()); got != "sudo '/p' uninstall --keep-config" {
 		t.Fatal(got)
 	}
-	if got := Command("/p", Purge); got != "sudo '/p' uninstall" {
+	if got := sudoCommand("/p", Purge.args()); got != "sudo '/p' uninstall" {
 		t.Fatal(got)
 	}
 }
@@ -111,5 +111,13 @@ func TestWindowsServiceName(t *testing.T) {
 	}
 	if !strings.Contains(string(src), "#define SERVICE_TITLE L\""+windowsService+"\"\n") {
 		t.Fatalf("src/service.c does not register the %q service", windowsService)
+	}
+}
+
+func TestLifecycleActionsNeverUninstall(t *testing.T) {
+	for _, a := range []Action{Stop, Start} {
+		if args := a.args(); args != nil {
+			t.Fatalf("lifecycle action reached installer: %v", args)
+		}
 	}
 }

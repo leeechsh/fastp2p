@@ -2,6 +2,7 @@ package updater
 
 import (
 	"errors"
+	"fmt"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -77,6 +78,107 @@ func detach(helper, tag, id string) error {
 	}
 	return cmd.Process.Release()
 }
+
+// The SCM can report STOPPED before the service process releases its image.
+// Pin the original process while the SCM's PID is valid, before requesting stop.
+type serviceControl interface {
+	Query() (svc.Status, error)
+	Control(svc.Cmd) (svc.Status, error)
+}
+
+func stopService(s serviceControl, deadline time.Time) error {
+	var process windows.Handle
+	var pid uint32
+	defer func() {
+		if process != 0 {
+			windows.CloseHandle(process)
+		}
+	}()
+	requested := false
+	for time.Now().Before(deadline) {
+		state, err := s.Query()
+		if err != nil {
+			return err
+		}
+		switch state.State {
+		case svc.Stopped:
+			if process == 0 {
+				return nil // already stopped when queried
+			}
+			ms := max(0, time.Until(deadline).Milliseconds())
+			result, err := windows.WaitForSingleObject(process, uint32(ms))
+			if err != nil {
+				return fmt.Errorf("wait for fastpeer PID %d: %w", pid, err)
+			}
+			if result != windows.WAIT_OBJECT_0 {
+				return fmt.Errorf("wait for fastpeer PID %d: %w", pid, windows.ERROR_TIMEOUT)
+			}
+			return nil
+		case svc.StopPending:
+			if process == 0 {
+				return errors.New("服务正在由其他进程停止，无法确认旧核心已退出")
+			}
+		case svc.Running, svc.Paused:
+			if process == 0 {
+				pid = state.ProcessId
+				if pid == 0 {
+					return errors.New("无法取得运行中服务的进程 ID")
+				}
+				process, err = windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+				if err != nil {
+					return fmt.Errorf("open fastpeer PID %d: %w", pid, err)
+				}
+			}
+			if state.ProcessId != pid {
+				return errors.New("停止期间服务进程已改变")
+			}
+			if !requested {
+				_, err = s.Control(svc.Stop)
+				if err != nil && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
+					return err
+				}
+				requested = err == nil
+			}
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("waiting for fastpeer service to stop: %w", windows.ERROR_TIMEOUT)
+}
+
+// Detached gateway workers have no console. Keep terminal failures in the
+// installation's protected state directory, including the numeric native error.
+func (l layout) recordError(operation string, err error) error {
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		err = fmt.Errorf("%s (Win32 %d): %w", operation, uint32(errno), err)
+	} else {
+		err = fmt.Errorf("%s: %w", operation, err)
+	}
+	f, openErr := os.OpenFile(l.state("update.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if openErr != nil {
+		return errors.Join(err, openErr)
+	}
+	_, writeErr := fmt.Fprintln(f, time.Now().Format(time.RFC3339Nano), err)
+	return errors.Join(err, writeErr, f.Close())
+}
+
+func (l layout) rename(src, dst string) error {
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		// Mapped executables can also return ACCESS_DENIED or USER_MAPPED_FILE.
+		busy := errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, windows.ERROR_LOCK_VIOLATION) ||
+			errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_USER_MAPPED_FILE)
+		if !busy || !time.Now().Before(deadline) {
+			return l.recordError("rename", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func (l layout) lifecycle(ready func(string, bool) error) lifecycle {
 	change := func(target svc.State) error {
 		m, err := mgr.Connect()
@@ -89,19 +191,19 @@ func (l layout) lifecycle(ready func(string, bool) error) lifecycle {
 			return err
 		}
 		defer s.Close()
+		if target == svc.Stopped {
+			if err := stopService(s, time.Now().Add(45*time.Second)); err != nil {
+				return l.recordError("stop fastpeer", err)
+			}
+			return nil
+		}
 		requested := false
 		for i := 0; i < 180; i++ {
 			state, err := s.Query()
 			if err != nil || state.State == target {
 				return err
 			}
-			if target == svc.Stopped && state.State == svc.Running && !requested {
-				_, err = s.Control(svc.Stop)
-				if err != nil && !errors.Is(err, windows.ERROR_SERVICE_CANNOT_ACCEPT_CTRL) && !errors.Is(err, windows.ERROR_SERVICE_NOT_ACTIVE) {
-					return err
-				}
-				requested = err == nil
-			} else if target == svc.Running && state.State == svc.Stopped {
+			if state.State == svc.Stopped {
 				if requested {
 					break
 				}

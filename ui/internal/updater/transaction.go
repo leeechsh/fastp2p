@@ -219,14 +219,14 @@ func (l layout) restore(s lifecycle) error {
 		}
 		if _, err := os.Lstat(dst); err == nil {
 			// Never recursively delete a live app directory. Stash the failed version.
-			if err = os.Rename(dst, l.state(fmt.Sprintf("rejected-%d-%d", time.Now().UnixNano(), i))); err != nil {
+			if err = l.rename(dst, l.state(fmt.Sprintf("rejected-%d-%d", time.Now().UnixNano(), i))); err != nil {
 				failures = append(failures, err)
 				continue
 			}
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if err := os.Rename(old, dst); err != nil {
+		if err := l.rename(old, dst); err != nil {
 			failures = append(failures, err)
 		}
 	}
@@ -250,7 +250,7 @@ func (l layout) swap(s lifecycle, stage, tag string, wanted bool) (err error) {
 	if err = os.WriteFile(l.state("next"), []byte(filepath.Base(backup)), 0600); err != nil {
 		return err
 	}
-	if err = os.Rename(l.state("next"), l.state("pending")); err != nil {
+	if err = l.rename(l.state("next"), l.state("pending")); err != nil {
 		return err
 	}
 	if err = s.stop(); err != nil {
@@ -269,10 +269,10 @@ func (l layout) swap(s lifecycle, stage, tag string, wanted bool) (err error) {
 	}()
 	for _, dst := range l.files() {
 		member := filepath.Base(dst)
-		if err = os.Rename(dst, filepath.Join(backup, member)); err != nil {
+		if err = l.rename(dst, filepath.Join(backup, member)); err != nil {
 			return err
 		}
-		if err = os.Rename(filepath.Join(stage, member), dst); err != nil {
+		if err = l.rename(filepath.Join(stage, member), dst); err != nil {
 			return err
 		}
 	}
@@ -282,7 +282,7 @@ func (l layout) swap(s lifecycle, stage, tag string, wanted bool) (err error) {
 	if err = s.ready(tag, wanted); err != nil {
 		return err
 	}
-	return os.Rename(l.state("pending"), l.state("previous"))
+	return l.rename(l.state("pending"), l.state("previous"))
 }
 
 func (l layout) cleanup() {

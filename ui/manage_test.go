@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/leeechsh/fastpeer/ui/internal/control"
 	"github.com/leeechsh/fastpeer/ui/internal/service"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -27,9 +28,16 @@ func fakeService(t *testing.T, state service.State, result error) chan service.A
 	}
 	runService = func(_ context.Context, a service.Action) error {
 		actions <- a
-		if result == nil && a == service.Install {
+		if result == nil {
 			mu.Lock()
-			state.Installed = true
+			switch a {
+			case service.Install:
+				state.Installed = true
+			case service.Stop:
+				state.Stopped = true
+			case service.Start:
+				state.Stopped = false
+			}
 			mu.Unlock()
 		}
 		return result
@@ -59,7 +67,7 @@ func TestInstallFromSettings(t *testing.T) {
 }
 
 func TestManualCommandAndCancel(t *testing.T) {
-	cmd := service.Command("/opt/fastp2p/fastp2p", service.Install)
+	cmd := "sudo '/opt/fastp2p/fastp2p' setup-service"
 	fakeService(t, service.State{Checked: true}, service.ManualError{Command: cmd})
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, newModel(cx)) }, nsgotest.Size(480, 760))
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:安装后台服务") })
@@ -71,4 +79,28 @@ func TestManualCommandAndCancel(t *testing.T) {
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:更新后台服务") })
 	app.Press("id:service")
 	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:已取消，后台服务没有改动") })
+}
+
+func TestStopAndStartFromServicePanel(t *testing.T) {
+	actions := fakeService(t, service.State{Checked: true, Installed: true}, nil)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return screen(cx, newModel(cx)) }, nsgotest.Size(600, 900))
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("id:service-stop") })
+	app.Press("id:service-stop")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:后台服务已停止") })
+	if got := <-actions; got != service.Stop {
+		t.Fatalf("stop dispatched %v", got)
+	}
+	app.Press("id:service-start")
+	app.WaitUntil(3*time.Second, func() bool { return app.Exists("text:后台服务已启动") })
+	if got := <-actions; got != service.Start {
+		t.Fatalf("start dispatched %v", got)
+	}
+}
+
+func TestDisconnectedServiceIsStillRunning(t *testing.T) {
+	s := control.Status{State: "stopped"}
+	v := service.State{Checked: true, Installed: true}
+	if stateText(s, v) != "已断开" || serviceText(v, s) != "后台服务正在运行" {
+		t.Fatal("disconnect was reported as a stopped service")
+	}
 }

@@ -1,4 +1,4 @@
-# FastPeer 0.2.4
+# FastPeer 0.2.5
 
 界面是独立的 Go 模块，使用 NSGo v0.6.0。Windows 与 macOS 使用系统托盘，Linux 使用终端界面。网络由 C 服务负责，安装包附带配套的 FastP2P C 核心。界面版本由 `ui/VERSION` 定义。设置显示已安装后台的版本，界面单独升级不会改变 Token、节点身份或后台的发布标签。
 
@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 安装后台服务 | 设置窗口；托盘菜单在未安装时显示 | 用界面附带的核心程序运行 `fastp2p setup-service`，不需要 Token。已有配置和节点身份保留 |
 | 更新后台服务 | 已安装的程序与附带的不同时出现 | 同一命令，替换程序并重启服务 |
+| 启动后台服务、停止后台服务 | 托盘「后台服务」子菜单、Linux TUI「后台服务」区域 | 操作已安装的系统服务。停止会断开隧道，保留配置、节点身份及开机启动设置。再次启动无需填写 Token |
 | 卸载，保留配置 | 设置窗口；托盘「后台服务」 | `fastp2p uninstall --keep-config`，重新安装后可直接连接 |
 | 卸载并删除配置 | 托盘「后台服务」，会先确认 | `fastp2p uninstall`，节点身份一并删除 |
 | 登录时打开 FastPeer | 托盘菜单 | 只控制托盘，后台服务本身总是开机启动 |
@@ -86,7 +87,7 @@ Windows 在管理员 PowerShell 中运行 `& ([scriptblock]::Create((irm 'https:
 python3 scripts/package.py --target macos-arm64 --ui fastpeer --core fastp2p --out dist
 ```
 
-目标为 `macos-arm64`、`macos-x86_64`、`windows-x86_64`、`linux-x86_64`、`linux-aarch64`，输出 `dist/fastpeer-0.2.4-<目标>.zip`（Linux 为 `.tar.gz`），内含界面、核心、README 和依赖许可证。macOS 包做本地签名，未公证。GitHub Actions 用同一个脚本打包。
+目标为 `macos-arm64`、`macos-x86_64`、`windows-x86_64`、`linux-x86_64`、`linux-aarch64`，输出 `dist/fastpeer-0.2.5-<目标>.zip`（Linux 为 `.tar.gz`），内含界面、核心、README 和依赖许可证。macOS 包做本地签名，未公证。GitHub Actions 用同一个脚本打包。
 
 ## 使用
 
@@ -133,9 +134,9 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 | --- | --- |
 | 本机普通用户 | 查看本机状态、节点名、对端名称、虚拟 IP 和链路类型。界面隐藏网关地址、Token 表单、连接开关和服务管理按钮 |
 | `fastpeer` 组成员 | 另可连接、断开、更换网关及设置 Token。已保存的 Token 不回传 |
-| root | 另可安装、更新、卸载后台服务 |
+| root | 另可启动、停止、安装、更新和卸载后台服务 |
 
-临时管理可以使用 `sudo fastpeer`。需要长期授权时，由管理员将指定用户加入 `fastpeer` 组并让其重新登录。移除权限后须结束仍携带该组的旧登录会话。旧安装曾自动给安装者授权，升级保留这些成员。共享服务器上的所有本机用户都能看到上表的只读信息。
+临时管理可以使用 `sudo fastpeer`。在普通用户的 TUI 中，启停操作可以使用已有的 sudo 授权；需要交互输入密码时，界面会显示对应的 sudo 命令。需要长期授权时，由管理员将指定用户加入 `fastpeer` 组并让其重新登录。移除权限后须结束仍携带该组的旧登录会话。旧安装曾自动给安装者授权，升级保留这些成员。共享服务器上的所有本机用户都能看到上表的只读信息。
 
 系统服务的 Unix 套接字使用 `0666`，通过 `SO_PEERCRED` 和 `SO_PEERGROUPS` 读取连接进程的 UID、主组和补充组。无法核验身份时拒绝连接，无法读取补充组时仅 root 和主组匹配者能写。未找到操作组时只有 root 能写。普通用户仅可请求 `status` 和 `watch`，两者均返回 `readOnly: true`，省略网关主机、端口及凭据配置标识。独立的 `control --socket` 实例保持 `0600`。
 

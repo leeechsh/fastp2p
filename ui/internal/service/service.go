@@ -25,6 +25,8 @@ const (
 	Install   Action = iota // install, update or repair; keeps the profile
 	Uninstall               // keeps the profile and node identity
 	Purge                   // also removes the profile and node identity
+	Start
+	Stop
 )
 
 func (a Action) args() []string {
@@ -33,13 +35,16 @@ func (a Action) args() []string {
 		return []string{"setup-service"}
 	case Uninstall:
 		return []string{"uninstall", "--keep-config"}
-	default:
+	case Purge:
 		return []string{"uninstall"}
+	default:
+		return nil
 	}
 }
 
 // State is what the interface can see without administrator rights.
 type State struct {
+	Stopped          bool   // the service manager positively reports a stopped service
 	Checked          bool   // false until the first inspection finishes
 	InstalledVersion string // release tag of the installed executable, when available
 	Installed        bool   // the system service is registered
@@ -85,6 +90,9 @@ func regular(p string) string {
 func Inspect() State {
 	s := State{Checked: true, Installed: installed(), Core: Bundled()}
 	if s.Installed {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		s.Stopped = activity(ctx) == inactive
+		cancel()
 		tag := releaseTag(installedBinary())
 		s.InstalledVersion = ShortTag(tag)
 		if s.Core != "" {
@@ -196,6 +204,15 @@ func digest(p string) ([]byte, error) {
 // Run performs a with administrator rights. Removal uses the shipped program
 // when there is one, so it never runs a file it is about to delete.
 func Run(ctx context.Context, a Action) error {
+	if a == Start || a == Stop {
+		if !installed() {
+			return errors.New("后台服务未安装")
+		}
+		return changeActivity(ctx, a)
+	}
+	if a.args() == nil {
+		return errors.New("未知的后台服务操作")
+	}
 	program := Bundled()
 	if program == "" && a != Install {
 		program = regular(installedBinary())
@@ -203,13 +220,40 @@ func Run(ctx context.Context, a Action) error {
 	if program == "" {
 		return errors.New("找不到随界面附带的 FastP2P 核心程序，请重新下载完整的安装包")
 	}
-	return elevate(ctx, program, a)
+	return elevate(ctx, program, a.args(), a)
 }
 
-// Command is the terminal form of a, for documentation and manual use.
-func Command(program string, a Action) string {
+type activityState int
+
+const (
+	unknown activityState = iota
+	active
+	inactive
+	transitioning
+)
+
+// The manager can acknowledge a request before the service finishes stopping.
+func waitActivity(ctx context.Context, want activityState) error {
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if activity(ctx) == want {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("等待后台服务切换状态超时，请检查系统服务状态")
+		case <-tick.C:
+		}
+	}
+}
+
+// sudoCommand formats the fixed service arguments for manual use in a terminal.
+func sudoCommand(program string, arguments []string) string {
 	parts := []string{"sudo", quote(program)}
-	return strings.Join(append(parts, a.args()...), " ")
+	return strings.Join(append(parts, arguments...), " ")
 }
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

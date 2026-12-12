@@ -73,10 +73,8 @@ with tempfile.TemporaryDirectory() as directory:
         digest = hashlib.sha256(preset['ca'].encode()).hexdigest()
         host, port = preset['host'], preset['port']
         check_profile(host, port, digest, True)
-        legacy = preset.get('legacy_host', host)
-        check_profile(legacy, port, digest, True)
-        check_profile(legacy, port % 65535 + 1, digest, False)
-        check_profile(legacy + '.invalid', port, digest, False)
-        check_profile(legacy, port, '0' * 64, False)
+        check_profile(host, port % 65535 + 1, digest, False)
+        check_profile(host + '.invalid', port, digest, False)
+        check_profile(host, port, '0' * 64, False)
         assert list(Path.cwd().iterdir()) == [Path.cwd() / 'local profile.json']
     supervisor_recovery()

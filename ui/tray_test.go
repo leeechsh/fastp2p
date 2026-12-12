@@ -118,7 +118,7 @@ func TestViewerMenu(t *testing.T) {
 	view := app.Surface("index:0")
 	view.Find("text:" + readOnlyNotice)
 	view.Find("text:peer  ·  直连")
-	for _, id := range []string{"server", "token", "toggle", "save", "service", "uninstall"} {
+	for _, id := range []string{"server", "token", "toggle", "save", "service", "uninstall", "service-stop", "service-start"} {
 		if view.Exists("id:" + id) {
 			t.Fatalf("viewer can access %s", id)
 		}
@@ -172,6 +172,39 @@ func TestReplacedWatch(t *testing.T) {
 	} {
 		if got := w.poll(c.stamp, c.ok); got != c.want {
 			t.Fatalf("poll %d: %v", i, got)
+		}
+	}
+}
+
+func TestTrayStopThenStart(t *testing.T) {
+	actions := fakeService(t, service.State{Checked: true, Installed: true}, nil)
+	app := nsgotest.StartApp(t, trayApp, desktopEnv)
+	for _, step := range []struct {
+		label  string
+		action service.Action
+	}{{"停止后台服务", service.Stop}, {"启动后台服务", service.Start}} {
+		app.WaitUntil(3*time.Second, func() bool {
+			app.ClickTray("index:0", core.MouseButtonRight)
+			for _, top := range app.PopupMenu {
+				if top.Label == "后台服务" {
+					for _, item := range top.Items {
+						if item.Label == step.label && !item.Disabled {
+							return true
+						}
+					}
+				}
+			}
+			app.ClosePopup()
+			return false
+		})
+		app.ChoosePopup("后台服务", step.label)
+		select {
+		case got := <-actions:
+			if got != step.action {
+				t.Fatalf("got %v for %s", got, step.label)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("did not dispatch %s", step.label)
 		}
 	}
 }
