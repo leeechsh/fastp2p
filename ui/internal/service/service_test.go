@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -99,5 +100,16 @@ func TestOutdatedComparesReleases(t *testing.T) {
 	}
 	if ParseTag("fastp2p-client-v2.0.204") != nil || ParseTag(" fastp2p-client-v1.2.3-cslee.4\n") == nil {
 		t.Fatal("tag parsing")
+	}
+}
+
+// The tray looks for the service under the name the core registers.
+func TestWindowsServiceName(t *testing.T) {
+	src, err := os.ReadFile("../../../src/service.c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "#define SERVICE_TITLE L\""+windowsService+"\"\n") {
+		t.Fatalf("src/service.c does not register the %q service", windowsService)
 	}
 }

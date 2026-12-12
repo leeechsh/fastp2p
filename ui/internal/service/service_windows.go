@@ -19,7 +19,7 @@ func installedBinary() string {
 }
 
 func installed() bool {
-	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\fastp2p`, registry.QUERY_VALUE)
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Services\`+windowsService, registry.QUERY_VALUE)
 	if err != nil {
 		return false
 	}

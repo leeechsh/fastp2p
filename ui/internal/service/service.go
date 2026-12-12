@@ -112,6 +112,10 @@ func outdatedWithInstalledTag(shipped, current, tag string) bool {
 	return errA == nil && errB == nil && !bytes.Equal(a, b)
 }
 
+// windowsService is the Windows service the core registers (SERVICE_TITLE
+// in src/service.c). Its registry key tells the tray the service exists.
+const windowsService = "fastpeer"
+
 // Two tag formats order releases: fastp2p-client-vA.B.C-cslee.N names the
 // upstream core and our release number, and every fastpeer-vX.Y.Z comes after
 // all of those.
