@@ -34,11 +34,11 @@ const char *fp_service_name(int kind) {
 
 const char *fp_service_unit_path(int kind) {
     switch (kind) {
-    case FP_SERVICE_SYSTEMD: return "/etc/systemd/system/fastp2p-client.service";
+    case FP_SERVICE_SYSTEMD: return "/etc/systemd/system/fastpeer.service";
     case FP_SERVICE_PROCD:
     case FP_SERVICE_OPENRC:
-    case FP_SERVICE_DAEMON: return "/etc/init.d/fastp2p";
-    case FP_SERVICE_LAUNCHD: return "/Library/LaunchDaemons/top.fastp2p.plist";
+    case FP_SERVICE_DAEMON: return "/etc/init.d/fastpeer";
+    case FP_SERVICE_LAUNCHD: return "/Library/LaunchDaemons/top.fastpeer.plist";
     default: return NULL;
     }
 }
@@ -69,7 +69,7 @@ static int render(int kind, const char *binary, const char *profile, char *out, 
                         "NoNewPrivileges=true\n"
                         "ProtectSystem=full\n"
                         "ProtectHome=true\n"
-                        "ReadWriteDirectories=/usr/local/fastp2p /etc/fastp2p /tmp -/etc/resolv.conf\n"
+                        "ReadWriteDirectories=/usr/local/fastpeer /etc/fastpeer /tmp -/etc/resolv.conf\n"
                         "\n"
                         "[Install]\n"
                         "WantedBy=multi-user.target\n",
@@ -99,7 +99,7 @@ static int render(int kind, const char *binary, const char *profile, char *out, 
                         "command=\"%s\"\n"
                         "command_args=\"run --config %s --background\"\n"
                         "command_user=\"root:root\"\n"
-                        "pidfile=\"/run/fastp2p.pid\"\n"
+                        "pidfile=\"/run/fastpeer.pid\"\n"
                         "respawn_delay=3\n"
                         "respawn_max=0\n"
                         "depend() { need net; }\n",
@@ -111,7 +111,7 @@ static int render(int kind, const char *binary, const char *profile, char *out, 
                         "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
                         "<plist version=\"1.0\">\n"
                         "<dict>\n"
-                        "    <key>Label</key><string>top.fastp2p</string>\n"
+                        "    <key>Label</key><string>top.fastpeer</string>\n"
                         "    <key>ProgramArguments</key>\n"
                         "    <array>\n"
                         "        <string>%s</string><string>run</string>\n"
@@ -131,8 +131,8 @@ static int render(int kind, const char *binary, const char *profile, char *out, 
                         "set -eu\n"
                         "binary='%s'\n"
                         "profile='%s'\n"
-                        "sup_pid='/var/run/fastp2p-supervisor.pid'\n"
-                        "app_pid='/var/run/fastp2p.pid'\n"
+                        "sup_pid='/var/run/fastpeer-supervisor.pid'\n"
+                        "app_pid='/var/run/fastpeer.pid'\n"
                         "pid_alive() {\n"
                         "    [ -f \"$1\" ] || return 1\n"
                         "    pid=$(cat \"$1\" 2>/dev/null || true)\n"

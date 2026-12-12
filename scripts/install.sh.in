@@ -88,7 +88,7 @@ main() {
 @CHECKSUMS@
     *) fail "这个版本没有 $target 的安装包" ;;
   esac
-  local top="fastpeer-@UIVERSION@-$target" archive_name dir="$root/usr/local/fastp2p"
+  local top="fastpeer-@UIVERSION@-$target" archive_name dir="$root/usr/local/fastpeer"
   local app="$root/Applications/FastPeer.app" cli link="$root/usr/local/bin/fastpeer"
   if [ "$os" = macos ]; then
     archive_name=$top.zip
@@ -129,8 +129,8 @@ main() {
     as_root rm -rf "$dir/.fastpeer-state"
     if [ "$os" = macos ]; then as_root rm -rf "$app"; remove_old_app
     else as_root rm -f "$cli" "$link" "$dir/fastp2p-tui"
-      if [ "$(readlink "$root/usr/local/bin/fastp2p-tui" || true)" = /usr/local/fastp2p/fastp2p-tui ]; then as_root rm -f "$root/usr/local/bin/fastp2p-tui"; fi; fi
-    if [ "$remove" = keep ]; then say '已卸载，配置和节点身份保留在 /etc/fastp2p。'
+      if [ "$(readlink "$root/usr/local/bin/fastp2p-tui" || true)" = /usr/local/fastpeer/fastp2p-tui ]; then as_root rm -f "$root/usr/local/bin/fastp2p-tui"; fi; fi
+    if [ "$remove" = keep ]; then say '已卸载，配置和节点身份保留在 /etc/fastpeer。'
     else say '已卸载，配置和节点身份已删除。'; fi
     return
   fi
@@ -142,7 +142,7 @@ main() {
     command -v findmnt >/dev/null 2>&1 && findmnt -no OPTIONS -T "$tmp" 2>/dev/null | tr ',' '\n' | grep -qx noexec && continue
     break
   done
-  work=$(mktemp -d "${tmp%/}/fastp2p-install.XXXXXXXX") || fail '无法创建临时目录'
+  work=$(mktemp -d "${tmp%/}/fastpeer-install.XXXXXXXX") || fail '无法创建临时目录'
   trap 'rm -rf -- "$work"' EXIT
   trap 'exit 1' HUP INT TERM
   say "FastPeer @UIVERSION@ · $target"
@@ -222,13 +222,13 @@ main() {
     remove_old_app
   else
     # Group membership grants machine-wide control. Never enroll the caller implicitly.
-    if ! getent group fastp2p >/dev/null 2>&1; then
-      as_root groupadd --system fastp2p 2>/dev/null || as_root addgroup -S fastp2p 2>/dev/null ||
-        say '无法创建 fastp2p 组，只有 root 可以管理连接和配置'
+    if ! getent group fastpeer >/dev/null 2>&1; then
+      as_root groupadd --system fastpeer 2>/dev/null || as_root addgroup -S fastpeer 2>/dev/null ||
+        say '无法创建 fastpeer 组，只有 root 可以管理连接和配置'
     fi
     as_root install -d -m 755 "$dir" "$root/usr/local/bin"
     as_root install -m 755 "$ui" "$cli"
-    as_root ln -sfn /usr/local/fastp2p/fastpeer "$link"
+    as_root ln -sfn /usr/local/fastpeer/fastpeer "$link"
     # Keep existing scripts and the previous /usr/local/bin symlink working.
     if [ -e "$dir/fastp2p-tui" ]; then as_root ln -sfn fastpeer "$dir/fastp2p-tui"; fi
     [ "$keep_service" = 1 ] || as_root "$core" setup-service || fail '后台服务安装失败'
@@ -243,8 +243,8 @@ main() {
     sleep 1
   done
   if [ "$ready" = 0 ]; then
-    if [ "$os" = macos ]; then fail '后台服务没有响应，请查看 /var/log/fastp2p 或运行 sudo launchctl print system/top.fastp2p'
-    else fail '后台服务没有响应，请用 sudo journalctl -u fastp2p-client 查看日志'; fi
+    if [ "$os" = macos ]; then fail '后台服务没有响应，请查看 /var/log/fastpeer 或运行 sudo launchctl print system/top.fastpeer'
+    else fail '后台服务没有响应，请用 sudo journalctl -u fastpeer 查看日志'; fi
   fi
 
   # The service refuses configuration changes while it is connected, and after an
@@ -292,7 +292,7 @@ main() {
       say "                      sudo fastpeer configure --server $server"
       say '                      sudo fastpeer connect'
     fi
-    say '  查看状态无需 sudo。修改连接和配置需要 root 或 fastp2p 组权限。'
+    say '  查看状态无需 sudo。修改连接和配置需要 root 或 fastpeer 组权限。'
   fi
   say '  卸载：              重新运行安装命令，并加上 --uninstall 或 --purge'
 }

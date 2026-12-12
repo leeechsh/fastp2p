@@ -8,10 +8,10 @@ import (
 
 const coreName = "fastp2p"
 
-func installedBinary() string { return "/usr/local/fastp2p/fastp2p" }
+func installedBinary() string { return "/usr/local/fastpeer/fastp2p" }
 
 func installed() bool {
-	for _, p := range []string{"/etc/systemd/system/fastp2p-client.service", "/etc/init.d/fastp2p"} {
+	for _, p := range []string{"/etc/systemd/system/fastpeer.service", "/etc/init.d/fastpeer"} {
 		if _, err := os.Stat(p); err == nil {
 			return true
 		}

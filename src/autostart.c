@@ -90,7 +90,7 @@ static void event_name(const char *profile, WCHAR out[80]) {
             value = (value ^ c) * UINT64_C(1099511628211);
         }
     }
-    swprintf(out, 80, L"Local\\fastp2p-stop-%016llx", (unsigned long long)value);
+    swprintf(out, 80, L"Local\\fastpeer-stop-%016llx", (unsigned long long)value);
 }
 int fastp2p_runtime_begin(const char *profile, int background) {
     if (!profile) return 0;
@@ -156,7 +156,7 @@ int fastp2p_remove_autostart(const char *profile) {
                                 0, KEY_SET_VALUE, &key);
     if (result == ERROR_FILE_NOT_FOUND) return 0;
     if (result != ERROR_SUCCESS) return -1;
-    result = RegDeleteValueW(key, L"fastp2p"); RegCloseKey(key);
+    result = RegDeleteValueW(key, L"fastpeer"); RegCloseKey(key);
     return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND ? 0 : -1;
 }
 int fastp2p_enable_autostart(const char *profile, const char *ca) {
@@ -167,7 +167,7 @@ int fastp2p_enable_autostart(const char *profile, const char *ca) {
     const char *home = getenv("LOCALAPPDATA");
     if (!home) return -1;
     char target[4096];
-    if (snprintf(target, sizeof(target), "%s/fastp2p/fastp2p.exe", home) >= (int)sizeof(target) ||
+    if (snprintf(target, sizeof(target), "%s/fastpeer/fastp2p.exe", home) >= (int)sizeof(target) ||
         fastp2p_private_parents(target)) return -1;
     WCHAR source[4096], destination[4096], config[4096];
     DWORD length = GetModuleFileNameW(NULL, source, 4096);
@@ -186,7 +186,7 @@ int fastp2p_enable_autostart(const char *profile, const char *ca) {
     HKEY key;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0,
                         NULL, 0, KEY_SET_VALUE, NULL, &key, NULL) != ERROR_SUCCESS) return -1;
-    LONG result = RegSetValueExW(key, L"fastp2p", 0, REG_SZ, (const BYTE *)command,
+    LONG result = RegSetValueExW(key, L"fastpeer", 0, REG_SZ, (const BYTE *)command,
                                  (DWORD)((wcslen(command) + 1) * sizeof(WCHAR)));
     RegCloseKey(key);
     if (result != ERROR_SUCCESS) return -1;
@@ -245,7 +245,7 @@ static int open_log_directory_at(const char *dir) {
 static int prepare_log_directory(const char **chosen_dir) {
     const char *dir = FASTP2P_LOG_DIR;
     if (mkdir(dir, 0700) && errno != EEXIST) {
-        dir = "/var/log/fastp2p";
+        dir = "/var/log/fastpeer";
     } else {
         int fd = open_log_directory_at(dir);
         if (fd >= 0) {
@@ -263,7 +263,7 @@ static int prepare_log_directory(const char **chosen_dir) {
                 }
             }
         }
-        dir = "/var/log/fastp2p";
+        dir = "/var/log/fastpeer";
     }
     if (mkdir(dir, 0700) && errno != EEXIST)
         return -1;
@@ -345,7 +345,7 @@ static int protected_directory(const char *path) {
 }
 
 static int remove_profile(void) {
-    const char *directory_path = "/etc/fastp2p";
+    const char *directory_path = "/etc/fastpeer";
     int exists = protected_directory(directory_path);
     if (exists <= 0) return exists;
     DIR *directory = opendir(directory_path);
@@ -378,7 +378,7 @@ static int delete_installation(int keep_config) {
         return -1;
     if (!keep_config && remove_profile())
         return -1;
-    static const char *const log_dirs[2] = {FASTP2P_LOG_DIR, "/var/log/fastp2p"};
+    static const char *const log_dirs[2] = {FASTP2P_LOG_DIR, "/var/log/fastpeer"};
     for (int i = 0; i < 2; ++i) {
         int log = open_log_directory_at(log_dirs[i]);
         if (log >= 0) {
@@ -411,7 +411,7 @@ static int delete_installation(int keep_config) {
 
 int fastp2p_posix_uninstall(int keep_config) {
     if (geteuid()) return -1;
-    const char *lock = "/var/run/fastp2p-install.lock";
+    const char *lock = "/var/run/fastpeer-install.lock";
     if (mkdir(lock, 0700)) return -1;
     int result = fastp2p_service_remove() || delete_installation(keep_config);
     return rmdir(lock) ? -1 : result;

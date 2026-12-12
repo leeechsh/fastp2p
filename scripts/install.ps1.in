@@ -102,7 +102,7 @@ $tag = '@TAG@'
 $base = '@BASE@'
 $expected = '@SHA256@'
 $top = 'fastpeer-@UIVERSION@-windows-x86_64'
-$dir = Join-Path $env:ProgramFiles 'fastp2p'
+$dir = Join-Path $env:ProgramFiles 'fastpeer'
 $tray = Join-Path $dir 'fastpeer.exe'
 $worker = Join-Path $dir 'fastpeer-update.exe'
 
@@ -155,7 +155,7 @@ if ($Uninstall -or $Purge) {
     return
 }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) ('fastp2p-install-' + [Guid]::NewGuid().ToString('N'))
+$work = Join-Path ([IO.Path]::GetTempPath()) ('fastpeer-install-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
 try {
     Write-Host "FastPeer @UIVERSION@ - windows-x86_64"
@@ -193,7 +193,7 @@ try {
         $current = Get-TagKey $currentTag
         if ($current) {
             $order = Compare-TagKey $current (Get-TagKey $tag)
-            $service = Get-Service -Name fastp2p -ErrorAction SilentlyContinue
+            $service = Get-Service -Name fastpeer -ErrorAction SilentlyContinue
             $keepService = $order -gt 0 -or ($order -eq 0 -and $service.Status -eq 'Running')
             if ($order -gt 0 -and $Token) { Fail 'A newer core is installed. Leave the token empty and configure it in FastPeer.' }
         }
@@ -218,7 +218,7 @@ try {
     Write-Host 'FastPeer is installed.'
     Write-Host "  Tray program: $tray (running, in the notification area)"
     Write-Host '  Standard users can view status and peers without elevation.'
-    if (-not $Token) { Write-Host '  To change settings, run the tray as administrator or use a FastP2P Operators account.' }
+    if (-not $Token) { Write-Host '  To change settings, run the tray as administrator or use a FastPeer Operators account.' }
     Write-Host '  Uninstall: run the install command again with -Uninstall or -Purge'
 } finally {
     Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue

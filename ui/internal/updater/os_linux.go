@@ -26,9 +26,9 @@ func detach(helper, tag, id string) error {
 func (l layout) lifecycle() lifecycle {
 	run := func(action string) error {
 		if _, err := os.Stat("/run/systemd/system"); err == nil {
-			return command("/usr/bin/systemctl", action, "fastp2p-client.service")
+			return command("/usr/bin/systemctl", action, "fastpeer.service")
 		}
-		return command("/etc/init.d/fastp2p", action)
+		return command("/etc/init.d/fastpeer", action)
 	}
 	return lifecycle{func() error { return run("stop") }, func() error { return run("start") }, l.healthy}
 }

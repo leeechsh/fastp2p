@@ -117,13 +117,13 @@ int op_cli_identity(fastp2p_client *client, const char *file, const char *config
         const char *home = getenv("LOCALAPPDATA");
         if (!home || !*home)
             return -1;
-        length = snprintf(path, sizeof(path), "%s/fastp2p/%s-%u.identity", home, safe_host, port);
+        length = snprintf(path, sizeof(path), "%s/fastpeer/%s-%u.identity", home, safe_host, port);
 #else
         const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
         if (state && *state)
-            length = snprintf(path, sizeof(path), "%s/fastp2p/%s-%u.identity", state, safe_host, port);
+            length = snprintf(path, sizeof(path), "%s/fastpeer/%s-%u.identity", state, safe_host, port);
         else if (home && *home)
-            length = snprintf(path, sizeof(path), "%s/.local/state/fastp2p/%s-%u.identity", home, safe_host, port);
+            length = snprintf(path, sizeof(path), "%s/.local/state/fastpeer/%s-%u.identity", home, safe_host, port);
         else
             return -1;
 #endif

@@ -28,7 +28,7 @@
 #endif
 #endif
 
-#define FP_UPDATE_SERVICE "fastp2p"
+#define FP_UPDATE_SERVICE "fastpeer"
 
 // Borrowed from the CLI only while its client instance is running.
 static const char *update_profile;

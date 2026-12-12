@@ -85,7 +85,7 @@ def main():
             for b in bins.iterdir():
                 b.chmod(0o755)
             (app / 'Contents' / 'Info.plist').write_bytes(plistlib.dumps(dict(
-                CFBundleIdentifier='top.fastp2p.control', CFBundleDisplayName='FastPeer', CFBundleName='FastPeer',
+                CFBundleIdentifier='top.fastpeer.control', CFBundleDisplayName='FastPeer', CFBundleName='FastPeer',
                 CFBundleExecutable='fastpeer', CFBundlePackageType='APPL',
                 CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                 LSMinimumSystemVersion='13.0', LSUIElement=True, NSHighResolutionCapable=True)))

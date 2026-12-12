@@ -495,7 +495,7 @@ static int service_or_client(int argc, char **argv) {
     char socket_path[4096];
     if (system) {
         const char *base = getenv("ProgramFiles");
-        if (!base || snprintf(socket_path, sizeof(socket_path), "%s\\fastp2p\\control.sock",
+        if (!base || snprintf(socket_path, sizeof(socket_path), "%s\\fastpeer\\control.sock",
                               base) >= (int)sizeof(socket_path))
             return 1;
         endpoint = socket_path;
@@ -503,18 +503,18 @@ static int service_or_client(int argc, char **argv) {
 #else
 #ifdef __APPLE__
     if (system) {
-        const char *dir = "/private/var/fastp2p";
+        const char *dir = "/private/var/fastpeer";
         struct stat st;
         if ((mkdir(dir, 0755) && errno != EEXIST) || lstat(dir, &st) ||
             !S_ISDIR(st.st_mode) || st.st_uid != 0 || (st.st_mode & 0022)) {
             fputs("Unsafe or unavailable FastP2P control directory.\n", stderr);
             return 1;
         }
-        endpoint = "/private/var/fastp2p/control.sock";
+        endpoint = "/private/var/fastpeer/control.sock";
     }
 #else
     if (system) {
-        endpoint = "/var/run/fastp2p-control.sock";
+        endpoint = "/var/run/fastpeer-control.sock";
         /* Units written before the local control service may mount /run
          * read-only (ProtectSystem=strict). Keep the tunnel running there,
          * as earlier releases did, and leave the tray and TUI unavailable. A

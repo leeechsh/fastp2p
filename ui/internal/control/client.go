@@ -41,12 +41,12 @@ func Default() Client {
 	p := os.Getenv("FASTP2P_UI_SOCKET")
 	if p == "" {
 		if runtime.GOOS == "windows" {
-			dir := filepath.Join(os.Getenv("ProgramFiles"), "fastp2p")
+			dir := filepath.Join(os.Getenv("ProgramFiles"), "fastpeer")
 			return Client{Path: filepath.Join(dir, "control.sock"), statusPath: filepath.Join(dir, "status.sock")}
 		} else if runtime.GOOS == "darwin" {
-			p = "/private/var/fastp2p/control.sock"
+			p = "/private/var/fastpeer/control.sock"
 		} else {
-			p = "/var/run/fastp2p-control.sock"
+			p = "/var/run/fastpeer-control.sock"
 		}
 	}
 	return Client{Path: p}
@@ -61,7 +61,7 @@ func dialError(err error, platform string) error {
 	)
 	switch {
 	case platform == "windows" && (errors.Is(err, os.ErrPermission) || errors.Is(err, wsaAccess)):
-		return errors.New("当前账户无权访问 control.sock，请确认后台支持只读查看，或检查 FastP2P Operators 组权限")
+		return errors.New("当前账户无权访问 control.sock，请确认后台支持只读查看，或检查 FastPeer Operators 组权限")
 	case errors.Is(err, os.ErrPermission):
 		return errors.New("没有本机控制接口的访问权限，请检查后台版本或重新登录以刷新用户组")
 	case errors.Is(err, os.ErrNotExist):

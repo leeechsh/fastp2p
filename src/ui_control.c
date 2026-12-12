@@ -328,7 +328,7 @@ static int windows_acl(const char *name, int view) {
             SID_NAME_USE use;
             if (!GetComputerNameW(computer, &len))
                 return -1;
-            swprintf(group, 128, L"%ls\\FastP2P Operators", computer);
+            swprintf(group, 128, L"%ls\\FastPeer Operators", computer);
             if (!LookupAccountNameW(NULL, group, sid[i], &size, domain, &ds, &use)) {
                 if (GetLastError() != ERROR_NONE_MAPPED)
                     return -1;
@@ -500,7 +500,7 @@ static int socket_acl(void) {
 #ifdef __APPLE__
                                     "admin"
 #else
-                                    "fastp2p"
+                                    "fastpeer"
 #endif
                                     )
                               : NULL;

@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-The desktop tray and the Linux terminal UI are called **FastPeer**. The background service is still FastP2P, and its service name, configuration directory and update tags remain compatible with earlier installs.
+The desktop tray and the Linux terminal UI are called **FastPeer**. The background service program is still `fastp2p`; everything it installs lives under `fastpeer` names (see [Installed files](#installed-files)).
 
 This fork is based on [windows0041/fastp2p](https://github.com/windows0041/fastp2p) and connects to `fastpeer.cslee.cc:27183` by default. Packages embed only the gateway address and the public CA. You need a 16-digit access token for this gateway; keep it private. The self-hosted gateway has no relay, so if a direct connection fails, no traffic can flow between those two peers.
 
@@ -27,8 +27,8 @@ The [Go + NSGo UI](ui/README.md) sets the server and token, connects and disconn
 
 The service runs as root or LocalSystem; the UI runs as a normal user.
 
-- **Linux**: any local user can view status. Connecting, disconnecting and changing settings need root or membership of the `fastp2p` group.
-- **Windows**: as with Tailscale, the first account to open the tray from the local desktop becomes the owner and can operate the client without UAC. Other accounts can only view. Elevated administrators and members of the local `FastP2P Operators` group can always operate it. See [Windows tray permissions](ui/README.md#windows-托盘权限).
+- **Linux**: any local user can view status. Connecting, disconnecting and changing settings need root or membership of the `fastpeer` group.
+- **Windows**: as with Tailscale, the first account to open the tray from the local desktop becomes the owner and can operate the client without UAC. Other accounts can only view. Elevated administrators and members of the local `FastPeer Operators` group can always operate it. See [Windows tray permissions](ui/README.md#windows-托盘权限).
 
 ## Install
 
@@ -64,7 +64,7 @@ Open PowerShell as administrator and run:
 & ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16-digit token>'
 ```
 
-The script (`install.ps1` in the release) downloads `fastpeer-<version>-windows-x86_64.zip`, checks its SHA-256, installs to `C:\Program Files\fastp2p`, installs the service with the token, and opens the tray as the current user. Without `-Token` it asks for one; leave it empty to install only the service and enter the token later in the tray's settings. The programs are not code-signed, so Windows may warn that the publisher is unknown.
+The script (`install.ps1` in the release) downloads `fastpeer-<version>-windows-x86_64.zip`, checks its SHA-256, installs to `C:\Program Files\fastpeer`, installs the service with the token, and opens the tray as the current user. Without `-Token` it asks for one; leave it empty to install only the service and enter the token later in the tray's settings. The programs are not code-signed, so Windows may warn that the publisher is unknown.
 
 ## Build and release
 
@@ -131,14 +131,27 @@ When the egress changes, the client probes NAT again after the current punching 
 - On macOS, Linux/OpenWrt and Windows, set `FASTP2P_UNDERLAY=system` before starting the **client process**. When it runs as a service, set it in the service's environment.
 - In the Android app, set `"UnderlayRouting": "system"` in the `network` object of the access configuration; it takes effect at the next start. When embedding the Android C SDK, call `fastp2p_android_set_underlay_network` on the thread that runs start/step to choose a network. Hosts that do not call it use the system routes.
 
+## Installed files
+
+These installs do not migrate older layouts. Install over an older version only after uninstalling it.
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| Interface | `/Applications/FastPeer.app` | `/usr/local/fastpeer/fastpeer` | `C:\Program Files\fastpeer\fastpeer.exe` |
+| Service program | `/usr/local/fastpeer/fastp2p` | `/usr/local/fastpeer/fastp2p` | `C:\Program Files\fastpeer\fastp2p.exe` |
+| Configuration | `/etc/fastpeer/config.conf` | `/etc/fastpeer/config.conf` | `C:\ProgramData\fastpeer\` |
+| Service | launchd `top.fastpeer` | systemd `fastpeer.service`, or `/etc/init.d/fastpeer` | Windows service `fastpeer` |
+| Control socket | `/private/var/fastpeer/control.sock` | `/var/run/fastpeer-control.sock` | `C:\Program Files\fastpeer\control.sock` |
+| Log | `/tmp/fastpeer/fastp2p.log` | `/tmp/fastpeer/fastp2p.log` | `%SystemRoot%\Temp\fastpeer\fastp2p.log` |
+
 ## Logs
 
 | Platform | Follow the log |
 | --- | --- |
-| **Linux** | `tail -f /tmp/fastp2p/fastp2p.log` |
-| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastp2p\fastp2p.log" -Wait` |
+| **Linux** | `sudo tail -f /tmp/fastpeer/fastp2p.log` |
+| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastpeer\fastp2p.log" -Wait` |
 | **Android** | `tail -f /data/user/0/top.fastp2p.cclient/cache/fastp2p/fastp2p.log` |
-| **macOS** | `tail -f ~/Library/Logs/fastp2p.log` |
+| **macOS** | `sudo tail -f /tmp/fastpeer/fastp2p.log` |
 
 ## SD-WAN
 

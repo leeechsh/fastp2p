@@ -44,8 +44,8 @@ if (-not $fn) { throw 'Login migration function missing' }
 $root = 'HKCU:\Software\FastPeer-Installer-Test-' + [guid]::NewGuid().ToString('N')
 $run = "$root\Run"
 $approved = "$root\Flags"
-$legacyTray = 'C:\Program Files\fastp2p\fastp2p-ui.exe'
-$tray = 'C:\Program Files\fastp2p\fastpeer.exe'
+$legacyTray = 'C:\Program Files\fastpeer\fastp2p-ui.exe'
+$tray = 'C:\Program Files\fastpeer\fastpeer.exe'
 $old = '"' + $legacyTray + '" --nsgo-launched-at-login'
 $new = '"' + $tray + '" --nsgo-launched-at-login'
 New-Item -Path $root | Out-Null

@@ -9,9 +9,9 @@
 #include <aclapi.h>
 
 #ifdef FASTP2P_SERVICE_TEST
-#define SERVICE_TITLE L"fastp2p-installer-ci"
+#define SERVICE_TITLE L"fastpeer-installer-ci"
 #else
-#define SERVICE_TITLE L"fastp2p"
+#define SERVICE_TITLE L"fastpeer"
 #endif
 
 static SERVICE_STATUS_HANDLE status_handle;
@@ -175,7 +175,7 @@ static int windows_temp_directory(wchar_t path[4096]) {
     WCHAR root[4096];
     UINT size = GetSystemWindowsDirectoryW(root, 4096);
     if (!size || size >= 4096) return -1;
-    int length = swprintf(path, 4096, L"%ls\\Temp\\fastp2p", root);
+    int length = swprintf(path, 4096, L"%ls\\Temp\\fastpeer", root);
     return length > 0 && length < 4096 ? 0 : -1;
 }
 
@@ -256,7 +256,7 @@ int fastp2p_service_install(const char *profile, const char *ca) {
     if (!program_files || !*program_files)
         return -1;
     char text[4096];
-    if (snprintf(text, sizeof(text), "%s/fastp2p/fastp2p.exe", program_files) >= (int)sizeof(text))
+    if (snprintf(text, sizeof(text), "%s/fastpeer/fastp2p.exe", program_files) >= (int)sizeof(text))
         return -1;
     if (fastp2p_private_parents(text) || wide(text, target) || wide(profile, config))
         return -1;
@@ -371,7 +371,7 @@ static int same_image(const WCHAR *a,const WCHAR *b) {
 int fastp2p_service_cleanup_previous(void) {
     const char *program_files=getenv("ProgramFiles"),*local=getenv("LOCALAPPDATA");
     char text[4096];WCHAR target[4096],self[4096],legacy[4096],previous[4200];
-    if(!program_files || snprintf(text,sizeof(text),"%s/fastp2p/fastp2p.exe",program_files)>=(int)sizeof(text) || wide(text,target))return -1;
+    if(!program_files || snprintf(text,sizeof(text),"%s/fastpeer/fastp2p.exe",program_files)>=(int)sizeof(text) || wide(text,target))return -1;
     for(WCHAR *p=target;*p;p++)if(*p==L'/')*p=L'\\';
     DWORD length=GetModuleFileNameW(NULL,self,4096);
     if(!length || length>=4096)return -1;
@@ -519,7 +519,7 @@ int fastp2p_service_purge(void) {
     const char *program_files = getenv("ProgramFiles");
     if (program_files && *program_files) {
         char installed[4096];
-        if (snprintf(installed, sizeof(installed), "%s/fastp2p/fastp2p.exe", program_files) <
+        if (snprintf(installed, sizeof(installed), "%s/fastpeer/fastp2p.exe", program_files) <
             (int)sizeof(installed)) {
             WCHAR wide_installed[4096];
             if (!wide(installed, wide_installed)) {
@@ -529,7 +529,7 @@ int fastp2p_service_purge(void) {
             }
         }
         char installed_directory[4096];
-        if (snprintf(installed_directory, sizeof(installed_directory), "%s/fastp2p", program_files) <
+        if (snprintf(installed_directory, sizeof(installed_directory), "%s/fastpeer", program_files) <
             (int)sizeof(installed_directory)) {
             WCHAR wide_installed_directory[4096];
             if (!wide(installed_directory, wide_installed_directory))
@@ -653,10 +653,10 @@ static int spawn(char *const arguments[], int quiet) {
 
 static int systemd_command(const char *action) {
     if (!strcmp(action, "status")) {
-        char *query[] = {"systemctl", "is-active", "--quiet", "fastp2p-client.service", NULL};
+        char *query[] = {"systemctl", "is-active", "--quiet", "fastpeer.service", NULL};
         return spawn(query, 1);
     }
-    char *argv[] = {"systemctl", (char *)action, "fastp2p-client.service", NULL};
+    char *argv[] = {"systemctl", (char *)action, "fastpeer.service", NULL};
     return spawn(argv, 0);
 }
 
@@ -678,26 +678,26 @@ static int procd_command(const char *action) {
 
 static int openrc_command(const char *action) {
     if (!strcmp(action, "enable")) {
-        char *argv[] = {"rc-update", "add", "fastp2p", "default", NULL};
+        char *argv[] = {"rc-update", "add", "fastpeer", "default", NULL};
         return spawn(argv, 0);
     }
     if (!strcmp(action, "disable")) {
-        char *argv[] = {"rc-update", "del", "fastp2p", "default", NULL};
+        char *argv[] = {"rc-update", "del", "fastpeer", "default", NULL};
         return spawn(argv, 0);
     }
-    char *argv[] = {"rc-service", "fastp2p", (char *)action, NULL};
+    char *argv[] = {"rc-service", "fastpeer", (char *)action, NULL};
     return spawn(argv, 0);
 }
 
 static int launchd_loaded(void) {
-    char *argv[] = {"launchctl", "print", "system/top.fastp2p", NULL};
+    char *argv[] = {"launchctl", "print", "system/top.fastpeer", NULL};
     return spawn(argv, 1) == 0;
 }
 
 static int launchd_command(const char *action) {
     const char *plist = fp_service_unit_path(FP_SERVICE_LAUNCHD);
     if (!strcmp(action, "enable") || !strcmp(action, "disable")) {
-        char *argv[] = {"launchctl", (char *)action, "system/top.fastp2p", NULL};
+        char *argv[] = {"launchctl", (char *)action, "system/top.fastpeer", NULL};
         return spawn(argv, 0);
     }
     if (!strcmp(action, "status"))
@@ -705,7 +705,7 @@ static int launchd_command(const char *action) {
     if (!strcmp(action, "stop")) {
         if (!launchd_loaded())
             return 0;
-        char *argv[] = {"launchctl", "bootout", "system/top.fastp2p", NULL};
+        char *argv[] = {"launchctl", "bootout", "system/top.fastpeer", NULL};
         int failed = spawn(argv, 0);
         /* bootout can return while a connected service is still shutting down.
            A start in that window kickstarts the dying job instead of loading the
@@ -720,10 +720,10 @@ static int launchd_command(const char *action) {
             return spawn(argv, 0);
         }
         if (!strcmp(action, "restart")) {
-            char *argv[] = {"launchctl", "kickstart", "-k", "system/top.fastp2p", NULL};
+            char *argv[] = {"launchctl", "kickstart", "-k", "system/top.fastpeer", NULL};
             return spawn(argv, 0);
         }
-        char *argv[] = {"launchctl", "kickstart", "system/top.fastp2p", NULL};
+        char *argv[] = {"launchctl", "kickstart", "system/top.fastpeer", NULL};
         return spawn(argv, 0);
     }
     return -1;

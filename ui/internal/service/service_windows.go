@@ -15,7 +15,7 @@ import (
 const coreName = "fastp2p.exe"
 
 func installedBinary() string {
-	return filepath.Join(os.Getenv("ProgramFiles"), "fastp2p", "fastp2p.exe")
+	return filepath.Join(os.Getenv("ProgramFiles"), "fastpeer", "fastp2p.exe")
 }
 
 func installed() bool {

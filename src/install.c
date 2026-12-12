@@ -40,12 +40,12 @@ int fastp2p_default_profile(char out[4096]) {
     int size;
 #ifdef _WIN32
     base = getenv("LOCALAPPDATA");
-    size = base ? snprintf(out, 4096, "%s/fastp2p/config.conf", base) : -1;
+    size = base ? snprintf(out, 4096, "%s/fastpeer/config.conf", base) : -1;
 #else
     base = getenv("XDG_CONFIG_HOME");
     if (geteuid() == 0) return fastp2p_service_profile(out);
-    else if (base && *base) size = snprintf(out, 4096, "%s/fastp2p/client.json", base);
-    else { base = getenv("HOME"); size = base ? snprintf(out, 4096, "%s/.config/fastp2p/client.json", base) : -1; }
+    else if (base && *base) size = snprintf(out, 4096, "%s/fastpeer/client.json", base);
+    else { base = getenv("HOME"); size = base ? snprintf(out, 4096, "%s/.config/fastpeer/client.json", base) : -1; }
 #endif
     return size > 0 && size < 4096 ? 0 : -1;
 #endif
@@ -54,7 +54,7 @@ int fastp2p_default_profile(char out[4096]) {
 int fastp2p_service_profile(char out[4096]) {
     const char *base = getenv("ProgramData");
     if (!base || !*base) return -1;
-    int size = snprintf(out, 4096, "%s/fastp2p/config.conf", base);
+    int size = snprintf(out, 4096, "%s/fastpeer/config.conf", base);
     return size > 0 && size < 4096 ? 0 : -1;
 }
 #else
@@ -668,8 +668,8 @@ int fastp2p_service_install_token(const char *token) {
             "安装未能完成。\n\n常见原因：\n"
             "· 无法连接网关（网络不通或网关证书校验失败）\n"
             "· 文件名中的 16 位安装密钥不正确\n"
-            "· C:\\ProgramData\\fastp2p 权限异常\n\n"
-            "详细信息已写入 %SystemRoot%\\Temp\\fastp2p\\fastp2p.log。");
+            "· C:\\ProgramData\\fastpeer 权限异常\n\n"
+            "详细信息已写入 %SystemRoot%\\Temp\\fastpeer\\fastp2p.log。");
     }
     return rv ? 1 : 0;
 }

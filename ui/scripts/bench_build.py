@@ -35,7 +35,7 @@ def main():
         cmd = ['go','build','-mod=readonly','-buildvcs=false','-trimpath']
         tags='nsgo_release,nsgotui' if goos=='linux' else 'nsgo_release'
         nsgo='github.com/nsgo-dev/nsgo/core'
-        ld=f'-s -w -X {nsgo}.appName=FastP2P -X {nsgo}.appID=top.fastp2p.control -X {nsgo}.appRelease=1'
+        ld=f'-s -w -X {nsgo}.appName=FastP2P -X {nsgo}.appID=top.fastpeer.control -X {nsgo}.appRelease=1'
         if goos=='windows':ld+=' -H=windowsgui'
         cmd+=['-tags='+tags,'-ldflags='+ld]
         cmd+=flags+['-o',str(exe),'.']

@@ -379,12 +379,12 @@ static int start_bundle(fp_github_job *job) {
 #else
     char own[4096];
     if (fp_update_own_path(own,sizeof(own))) return -1;
-    if (strcmp(own,"/usr/local/fastp2p/fastp2p")) return 0;
-    const char *helper="/usr/local/fastp2p/fastpeer-update";
+    if (strcmp(own,"/usr/local/fastpeer/fastp2p")) return 0;
+    const char *helper="/usr/local/fastpeer/fastpeer-update";
     struct stat st;
     if (lstat(helper,&st)) return errno==ENOENT ? 0 : -1;
     if (!S_ISREG(st.st_mode) || st.st_uid || (st.st_mode & 0022) ||
-        lstat("/usr/local/fastp2p",&st) || !S_ISDIR(st.st_mode) || st.st_uid ||
+        lstat("/usr/local/fastpeer",&st) || !S_ISDIR(st.st_mode) || st.st_uid ||
         (st.st_mode & 0022) || geteuid()) return -1;
     long limit=sysconf(_SC_OPEN_MAX);
     job->child=fork();

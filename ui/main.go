@@ -188,7 +188,7 @@ var readOnlyNotice = func() string {
 	if runtime.GOOS == "windows" {
 		return "只读模式 · 本机已由其他账户管理，修改连接和配置需要管理员权限"
 	}
-	return "只读模式 · 修改连接和配置需要 root 或 fastp2p 组权限"
+	return "只读模式 · 修改连接和配置需要 root 或 fastpeer 组权限"
 }()
 
 func canEdit(s control.Status) bool {

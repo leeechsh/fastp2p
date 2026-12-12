@@ -42,11 +42,11 @@ func (l layout) uiPath(dir string) string {
 func (l layout) client() control.Client {
 	switch runtime.GOOS {
 	case "darwin":
-		return control.Client{Path: "/private/var/fastp2p/control.sock"}
+		return control.Client{Path: "/private/var/fastpeer/control.sock"}
 	case "windows":
 		return control.Client{Path: l.path("control.sock")}
 	default:
-		return control.Client{Path: "/var/run/fastp2p-control.sock"}
+		return control.Client{Path: "/var/run/fastpeer-control.sock"}
 	}
 }
 func copyProgram(src, dst string) error {

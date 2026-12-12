@@ -18,8 +18,8 @@ func TestDialError(t *testing.T) {
 		cause    error
 		want     string
 	}{
-		{"windows", syscall.Errno(10013), "FastP2P Operators"},
-		{"windows", os.ErrPermission, "FastP2P Operators"},
+		{"windows", syscall.Errno(10013), "FastPeer Operators"},
+		{"windows", os.ErrPermission, "FastPeer Operators"},
 		{"windows", syscall.Errno(10061), "拒绝连接"},
 		{"windows", os.ErrNotExist, "未找到"},
 		{"linux", os.ErrPermission, "用户组"},

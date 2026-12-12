@@ -12,7 +12,7 @@ import (
 )
 
 func installed() layout {
-	l := layout{dir: "/usr/local/fastp2p", profile: "/etc/fastp2p/config.conf", core: "fastp2p", ui: "fastpeer", helper: "fastpeer-update"}
+	l := layout{dir: "/usr/local/fastpeer", profile: "/etc/fastpeer/config.conf", core: "fastp2p", ui: "fastpeer", helper: "fastpeer-update"}
 	if runtime.GOOS == "darwin" {
 		l.app = "/Applications/FastPeer.app"
 	}

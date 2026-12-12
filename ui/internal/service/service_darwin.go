@@ -10,10 +10,10 @@ import (
 
 const coreName = "fastp2p"
 
-func installedBinary() string { return "/usr/local/fastp2p/fastp2p" }
+func installedBinary() string { return "/usr/local/fastpeer/fastp2p" }
 
 func installed() bool {
-	_, err := os.Stat("/Library/LaunchDaemons/top.fastp2p.plist")
+	_, err := os.Stat("/Library/LaunchDaemons/top.fastpeer.plist")
 	return err == nil
 }
 

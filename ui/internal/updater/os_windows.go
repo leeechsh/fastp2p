@@ -19,7 +19,7 @@ func installed() layout {
 	if e1 != nil || e2 != nil {
 		return layout{}
 	}
-	return layout{dir: filepath.Join(programs, "fastp2p"), profile: filepath.Join(data, "fastp2p", "config.conf"), core: "fastp2p.exe", ui: "fastpeer.exe", helper: "fastpeer-update.exe"}
+	return layout{dir: filepath.Join(programs, "fastpeer"), profile: filepath.Join(data, "fastpeer", "config.conf"), core: "fastp2p.exe", ui: "fastpeer.exe", helper: "fastpeer-update.exe"}
 }
 func trusted(path string) error {
 	if !filepath.IsAbs(path) {
@@ -84,7 +84,7 @@ func (l layout) lifecycle() lifecycle {
 			return err
 		}
 		defer m.Disconnect()
-		s, err := m.OpenService("fastp2p")
+		s, err := m.OpenService("fastpeer")
 		if err != nil {
 			return err
 		}

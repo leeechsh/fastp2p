@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-桌面托盘和 Linux 终端界面统一称为 **FastPeer**，首版为 **0.1.0**。后台仍为 FastP2P，服务名称、配置目录和自动更新标签保持兼容。
+桌面托盘和 Linux 终端界面统一称为 **FastPeer**，首版为 **0.1.0**。后台程序仍叫 `fastp2p`，安装的文件和服务都使用 `fastpeer` 名称（见[安装位置](#安装位置)）。
 
 这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `fastpeer.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
 
@@ -60,7 +60,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 & ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.5-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastp2p`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.1.5-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastpeer`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 构建和发布
 
@@ -121,14 +121,27 @@ Windows 通过 IPv4 UDP 向公网发送数据时，用 `IP_UNICAST_IF` 临时选
 - macOS、Linux/OpenWrt、Windows 可在启动**客户端进程**前设置环境变量 `FASTP2P_UNDERLAY=system`。作为服务运行时，应设置服务进程的环境。
 - Android 应用可在接入配置的 `network` 对象中设置 `"UnderlayRouting": "system"`；下次启动生效。使用 Android C SDK 自行嵌入时，可在执行 start/step 的线程调用 `fastp2p_android_set_underlay_network` 指定网络。未调用的宿主沿用系统路由。
 
+## 安装位置
+
+安装时不迁移旧版的目录。从旧版换过来时，请先卸载旧版再安装。
+
+| | macOS | Linux | Windows |
+| --- | --- | --- | --- |
+| 界面 | `/Applications/FastPeer.app` | `/usr/local/fastpeer/fastpeer` | `C:\Program Files\fastpeer\fastpeer.exe` |
+| 后台程序 | `/usr/local/fastpeer/fastp2p` | `/usr/local/fastpeer/fastp2p` | `C:\Program Files\fastpeer\fastp2p.exe` |
+| 配置 | `/etc/fastpeer/config.conf` | `/etc/fastpeer/config.conf` | `C:\ProgramData\fastpeer\` |
+| 服务 | launchd `top.fastpeer` | systemd `fastpeer.service`，或 `/etc/init.d/fastpeer` | Windows 服务 `fastpeer` |
+| 控制套接字 | `/private/var/fastpeer/control.sock` | `/var/run/fastpeer-control.sock` | `C:\Program Files\fastpeer\control.sock` |
+| 日志 | `/tmp/fastpeer/fastp2p.log` | `/tmp/fastpeer/fastp2p.log` | `%SystemRoot%\Temp\fastpeer\fastp2p.log` |
+
 ## 查看日志
 
 | 平台 | 实时日志命令 | 
 | ----- | ----- | 
-| **Linux** | `tail -f /tmp/fastp2p/fastp2p.log` | 
-| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastp2p\fastp2p.log" -Wait` | 
+| **Linux** | `sudo tail -f /tmp/fastpeer/fastp2p.log` | 
+| **Windows (PowerShell)** | `Get-Content "$env:SystemRoot\Temp\fastpeer\fastp2p.log" -Wait` | 
 | **Android** | `tail -f /data/user/0/top.fastp2p.cclient/cache/fastp2p/fastp2p.log` | 
-| **macOS** | `tail -f ~/Library/Logs/fastp2p.log` | 
+| **macOS** | `sudo tail -f /tmp/fastpeer/fastp2p.log` | 
 
 ## SD-WAN
 

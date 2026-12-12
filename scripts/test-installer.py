@@ -26,9 +26,9 @@ case "$1" in
   --release-tag) echo "${CORE_TAG:-development}" ;;
   --control-abi) echo "${CONTROL_ABI:-1}" ;;
   --check-sdwan) exit 0 ;;
-  setup-service) touch "$FIXTURE/service"; mkdir -p "$FASTP2P_TEST_ROOT/usr/local/fastp2p"
-                 cp "$0" "$FASTP2P_TEST_ROOT/usr/local/fastp2p/fastp2p" ;;
-  uninstall) rm -f "$FIXTURE/service" "$FASTP2P_TEST_ROOT/usr/local/fastp2p/fastp2p" ;;
+  setup-service) touch "$FIXTURE/service"; mkdir -p "$FASTP2P_TEST_ROOT/usr/local/fastpeer"
+                 cp "$0" "$FASTP2P_TEST_ROOT/usr/local/fastpeer/fastp2p" ;;
+  uninstall) rm -f "$FIXTURE/service" "$FASTP2P_TEST_ROOT/usr/local/fastpeer/fastp2p" ;;
   *) exit 3 ;;
 esac
 '''
@@ -138,12 +138,12 @@ class Installer(unittest.TestCase):
         return path.read_text() if path.exists() else ''
 
     def tui(self):
-        return (self.root / 'usr/local/fastp2p/fastpeer').exists()
+        return (self.root / 'usr/local/fastpeer/fastpeer').exists()
 
     def test_linux_install_with_token(self):
         p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)
-        folder = self.root / 'usr/local/fastp2p'
+        folder = self.root / 'usr/local/fastpeer'
         self.assertEqual((folder / 'fastpeer-update').read_bytes(), (folder / 'fastpeer').read_bytes())
         self.assertIn(f'fastpeer-{UI_VERSION}-linux-x86_64', p.stdout)
         log = self.read('log')
@@ -153,17 +153,17 @@ class Installer(unittest.TestCase):
         self.assertEqual(self.read('token').strip(), self.token)
         self.assertNotIn(self.token, self.read('sudo'))  # never a sudo argument
         self.assertTrue(self.tui())
-        self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastpeer'), '/usr/local/fastp2p/fastpeer')
+        self.assertEqual(os.readlink(self.root / 'usr/local/bin/fastpeer'), '/usr/local/fastpeer/fastpeer')
         self.assertEqual(self.read('usermod'), '')
         self.assertIn('查看状态无需 sudo', p.stdout)
 
     def test_upgrade_existing_linux_entry(self):
-        legacy = self.root / 'usr/local/fastp2p/fastp2p-tui'
+        legacy = self.root / 'usr/local/fastpeer/fastp2p-tui'
         legacy.parent.mkdir(parents=True, exist_ok=True)
         legacy.write_text('old UI')
         old_link = self.root / 'usr/local/bin/fastp2p-tui'
         old_link.parent.mkdir(parents=True, exist_ok=True)
-        old_link.symlink_to('/usr/local/fastp2p/fastp2p-tui')
+        old_link.symlink_to('/usr/local/fastpeer/fastp2p-tui')
         (self.dir / 'current').write_text('kept.example:27183')
         p = self.run_script('--no-prompt')
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -223,7 +223,7 @@ class Installer(unittest.TestCase):
         self.assertIn(f'fastpeer-{UI_VERSION}-macos-arm64', p.stdout)  # Rosetta reports x86_64
         app = self.root / 'Applications/FastPeer.app/Contents/MacOS'
         self.assertTrue((app / 'fastpeer').exists())
-        worker = self.root / 'usr/local/fastp2p/fastpeer-update'
+        worker = self.root / 'usr/local/fastpeer/fastpeer-update'
         self.assertEqual(worker.read_bytes(), (app / 'fastpeer').read_bytes())
         # umask 077 must not leak into the installed app: the user runs the tray.
         for path in [self.root / 'Applications/FastPeer.app', *(self.root / 'Applications/FastPeer.app').rglob('*')]:

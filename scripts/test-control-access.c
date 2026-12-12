@@ -6,7 +6,7 @@
 #include <unistd.h>
 #include <string.h>
 static struct group *no_group(const char *name) {
-    assert(!strcmp(name, "fastp2p"));
+    assert(!strcmp(name, "fastpeer"));
     return NULL;
 }
 #define getgrnam no_group
