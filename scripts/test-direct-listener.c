@@ -201,8 +201,145 @@ static void test_egress(void) {
     free(c);
 }
 
+static void test_mixed_tcp_mapping(void) {
+    fastp2p_client *c = calloc(1, sizeof(*c));
+    assert(c);
+    tunnel *t = &c->tunnels[0], *rx = &c->tunnels[1];
+    t->family = rx->family = OP_FAM_V4;
+    t->transport = FASTP2P_TRANSPORT_TCP;
+    t->local_port = 15732;
+    op_addr source = endpoint("192.0.2.10", t->local_port);
+    op_addr gateway_mapping = endpoint("203.0.113.7", 41180);
+    fp_tcp_family *cat = &c->tcp_nat.family[OP_FAM_V4];
+    cat->targets[0].address = endpoint("192.0.2.1", 27180);
+    cat->targets[1] = (fp_tcp_probe_target){endpoint("192.0.2.2", 3478), 1};
+    cat->targets[2] = (fp_tcp_probe_target){endpoint("192.0.2.2", 19302), 1};
+    cat->targets[3] = (fp_tcp_probe_target){endpoint("192.0.2.3", 3478), 1};
+    cat->target_count = 4;
+    for (unsigned i = 0; i < 3; ++i) {
+        cat->target_used[i] = cat->targets[i + 1].address;
+        cat->mapped[i] = endpoint("203.0.113.7", 60897);
+        cat->local_ports[i] = 60897;
+    }
+    cat->samples = 2;
+    assert(!tcp_mixed_sample_start(c, &source, &gateway_mapping, NULL));
+    cat->samples = 3;
+    fp_tcp_family *s = tcp_mixed_sample_start(c, &source, &gateway_mapping, NULL);
+    assert(s && s->target_count == 2 && s->source_port == t->local_port && !s->fresh_source);
+    assert(!same_ip(&s->targets[0].address, &s->targets[1].address));
+    for (unsigned i = 1; i <= 2; ++i) {
+        s->samples = i + 1;
+        s->target_used[i] = s->targets[i - 1].address;
+        s->local_ports[i] = t->local_port;
+        s->mapped[i] = endpoint("203.0.113.7", t->local_port);
+        tcp_note_mixed_egress(c, t, s);
+        assert(t->egress_count == (i == 2));
+    }
+    json_object *j = json_tokener_parse("{\"fromIP\":\"203.0.113.7\"}");
+    publish_tcp_pool(c, t, j);
+    learn_tcp_egress(c, rx, j);
+    op_addr pair[2];
+    assert(tcp_peer_port_pair(rx, pair));
+    assert(has_endpoint(pair, 1, "203.0.113.7", 15732));
+    assert(has_endpoint(pair + 1, 1, "203.0.113.7", 41180));
+    assert(!c->tcp_port_preserving_v4 && t->tcp_mapping != FP_TCP_MAP_STABLE);
+    s->mapped[2] = endpoint("203.0.113.8", t->local_port);
+    tcp_note_mixed_egress(c, t, s);
+    assert(!t->egress_count);
+    json_object_put(j);
+    fp_tcp_punch_sample_free(s);
+    free(c);
+}
+
+static void test_mixed_tcp_connect(void) {
+    fastp2p_client *c = calloc(1, sizeof(*c));
+    assert(c);
+    tunnel *t = &c->tunnels[0];
+    op_socket listeners[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        listeners[i] = socket_bound(0, "127.0.0.1", 0, BIND_DEFAULT);
+        assert(listeners[i] >= 0 && !op_listen(listeners[i], 1));
+    }
+    op_socket source = socket_bound(0, "127.0.0.1", 0, BIND_REUSE_PORT);
+    assert(source >= 0);
+    t->local_port = socket_port(source);
+    t->family = OP_FAM_V4;
+    t->peer_addr = endpoint("127.0.0.1", socket_port(listeners[0]));
+    address_copy(c->local_ip[OP_FAM_V4], "127.0.0.1");
+    /* The parser test above exercises the public-IP ACL. Substitute loopback
+     * after parsing so both real connect attempts stay on this host. */
+    t->peer_egress[0] = (tcp_egress){INADDR_LOOPBACK, socket_port(listeners[0]), socket_port(listeners[1])};
+    t->peer_egress_count = 1;
+    t->state = T_TCP_CONNECT;
+    t->spray_passes = 1;
+    t->spray_plan_birthday = 1;
+    t->spray_plan_total = 2;
+    tcp_spray_inject_batch(c, t, mono());
+    assert(t->spray_count == 2 && t->spray_plan_cursor == t->spray_plan_total);
+    for (unsigned i = 0; i < 2; ++i) {
+        op_pollfd ready = {listeners[i], POLLIN, 0};
+        assert(op_poll(&ready, 1, 1000) == 1);
+        op_addr from = {0};
+        from.len = sizeof(from.u.storage);
+        op_socket accepted = op_accept(listeners[i], &from.u.sa, &from.len);
+        assert(accepted >= 0 && op_addr_port(&from) == t->local_port);
+        op_close(accepted);
+        op_close(listeners[i]);
+    }
+    tcp_spray_close(c, t);
+    op_close(source);
+    free(c);
+}
+
+/* Drive the legacy UDP receiver with real datagrams and a synthetic clock. */
+static void test_udp_nomination(int confirmed) {
+    fastp2p_client *c = calloc(1, sizeof(*c));
+    assert(c);
+    tunnel *t = &c->tunnels[0];
+    t->state = T_PUNCH;
+    t->id = 42;
+    t->transport = FASTP2P_TRANSPORT_QUIC;
+    t->udp_punch_role = UDP_PUNCH_RECEIVE;
+    t->fd = socket_bound(1, "127.0.0.1", 0, 0);
+    t->udp_candidates[0] = socket_bound(1, "127.0.0.1", 0, 0);
+    t->udp_candidate_count = 1;
+    op_socket sender = socket_bound(1, "127.0.0.1", 0, 0);
+    assert(t->fd >= 0 && t->udp_candidates[0] >= 0 && sender >= 0);
+    op_addr first = endpoint("127.0.0.1", socket_port(t->fd));
+    op_addr second = endpoint("127.0.0.1", socket_port(t->udp_candidates[0]));
+    op_addr peer = endpoint("127.0.0.1", socket_port(sender));
+    json_object *j = json_tokener_parse("{\"id\":42}");
+    uint64_t now = mono();
+    t->deadline = now + 3 * NS;
+    assert(!udp_packet(sender, &first, 4, 0, j));
+    op_pollfd readable = {t->fd, POLLIN, 0};
+    assert(op_poll(&readable, 1, 1000) == 1);
+    read_udp_punch(c, 0, peer, j, now);
+    assert(t->udp_sub0_seen && !t->udp_sub1_seen);
+    read_udp_punch(c, 0, peer, j, now + 300 * MS);
+    assert(t->state == T_PUNCH && t->udp_candidate_count == 1);
+    if (confirmed) {
+        assert(!udp_packet(sender, &second, 4, 2, j));
+        readable = (op_pollfd){t->udp_candidates[0], POLLIN, 0};
+        assert(op_poll(&readable, 1, 1000) == 1);
+        read_udp_punch(c, 0, peer, j, now + 320 * MS);
+    } else {
+        read_udp_punch(c, 0, peer, j, now + UDP_PUNCH_MULTIPATH_WAIT);
+    }
+    assert(t->state == T_UNDERLAY && !t->udp_candidate_count);
+    assert(socket_port(t->fd) == op_addr_port(confirmed ? &second : &first));
+    json_object_put(j);
+    op_close(t->fd);
+    op_close(sender);
+    free(c);
+}
+
 int main(void) {
     test_egress();
+    test_mixed_tcp_mapping();
+    test_mixed_tcp_connect();
+    test_udp_nomination(0);
+    test_udp_nomination(1);
     assert(try_tcp("198.51.100.10"));
     assert(!try_tcp("203.0.113.8"));
     int tcp = try_tcp("203.0.113.7");
