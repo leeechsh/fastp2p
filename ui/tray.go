@@ -3,35 +3,16 @@
 package main
 
 import (
-	"bytes"
 	"github.com/leeechsh/fastpeer/ui/internal/control"
 	"github.com/leeechsh/fastpeer/ui/internal/service"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
-	"image"
-	"image/color"
-	"image/png"
 	"os"
 	"runtime"
 )
 
-func icon() []byte {
-	im := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	for y := 0; y < 32; y++ {
-		for x := 0; x < 32; x++ {
-			a, b := x-8, y-16
-			c := x - 23
-			if a*a+b*b < 36 || c*c+b*b < 36 || (x > 7 && x < 24 && b*b < 6) {
-				im.SetNRGBA(x, y, color.NRGBA{45, 128, 218, 255})
-			}
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, im)
-	return buf.Bytes()
-}
 func main() {
 	handleWorker()
 	if len(os.Args) > 1 && cliCommand(os.Args[1]) {

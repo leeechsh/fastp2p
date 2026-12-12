@@ -4,6 +4,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"image/png"
 	"net"
 	"path/filepath"
 	"runtime"
@@ -123,5 +125,25 @@ func TestViewerMenu(t *testing.T) {
 	}
 	if len(actions) != 0 {
 		t.Fatal("viewer triggered service management")
+	}
+}
+
+// The menu bar draws the glyph as a template: an 18 pt high mask at 2x with
+// clear holes in the peers. Windows shows the app icon itself.
+func TestTrayIcon(t *testing.T) {
+	g, err := png.Decode(bytes.NewReader(trayGlyph()))
+	if err != nil || g.Bounds().Dx() != glyphW || g.Bounds().Dy() != 36 {
+		t.Fatal("glyph", err)
+	}
+	alpha := func(x, y int) uint32 { _, _, _, a := g.At(x, y).RGBA(); return a >> 8 }
+	if alpha(0, 0) != 0 || alpha(glyphW/2, 26) != 255 {
+		t.Error("bar or background")
+	}
+	w, err := png.Decode(bytes.NewReader(icoPNG(appICO, 32)))
+	if err != nil || w.Bounds().Dx() != 32 {
+		t.Fatal("app icon", err)
+	}
+	if icoPNG([]byte("not an icon"), 32) != nil || icoPNG(appICO, 33) != nil {
+		t.Error("bad ICO accepted")
 	}
 }
