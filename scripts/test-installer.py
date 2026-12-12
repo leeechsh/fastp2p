@@ -140,6 +140,23 @@ class Installer(unittest.TestCase):
     def tui(self):
         return (self.root / 'usr/local/fastpeer/fastpeer').exists()
 
+    def test_archive_mirror_and_corrupt_fallback(self):
+        self.stub('curl', f'while [ "$1" != -o ]; do shift; done\n'
+                  'echo "$3" >>"$FIXTURE/downloads"\n'
+                  'case "$3" in https://gh.cslee.cc/*) if [ -f "$FIXTURE/corrupt" ]; then echo broken >"$2"; exit 0; fi ;; esac\n'
+                  f'cp "{self.pkgs}/${{3##*/}}" "$2"')
+        for corrupt in (False, True):
+            if corrupt:
+                (self.dir/'corrupt').touch()
+            p = self.run_script('--dry-run')
+            self.assertEqual(p.returncode, 0, p.stderr)
+            urls = self.read('downloads').splitlines()
+            self.assertEqual(len(urls), 2 if corrupt else 1)
+            self.assertTrue(urls[0].startswith('https://gh.cslee.cc/'))
+            if corrupt:
+                self.assertEqual(urls[1], urls[0].replace('gh.cslee.cc','github.com'))
+            (self.dir/'downloads').unlink()
+
     def test_linux_install_with_token(self):
         p = self.run_script('--token', self.token)
         self.assertEqual(p.returncode, 0, p.stderr)

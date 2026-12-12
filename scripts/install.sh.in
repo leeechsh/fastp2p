@@ -146,16 +146,23 @@ main() {
   trap 'rm -rf -- "$work"' EXIT
   trap 'exit 1' HUP INT TERM
   say "FastPeer @UIVERSION@ · $target"
+  archive_valid() {
+    if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum <"$work/archive") || return 1
+    else actual=$(shasum -a 256 <"$work/archive") || return 1; fi
+    [ "${actual%% *}" = "$expected" ]
+  }
   if [ -n "$package" ]; then
     cp -- "$package" "$work/archive" || fail "无法读取 $package"
+    archive_valid || fail 'SHA-256 不符，拒绝安装'
   else
-    say "下载 $archive_name"
-    curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 15 \
-      --max-time 300 -o "$work/archive" "$base/$archive_name" || fail '下载失败'
+    local mirror="https://gh.cslee.cc/${base#https://github.com/}"
+    say "从镜像下载 $archive_name"
+    if ! curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 -o "$work/archive" "$mirror/$archive_name" || ! archive_valid; then
+      say '镜像下载或校验失败，改从 GitHub 下载'
+      curl -q -fsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 --max-time 300 -o "$work/archive" "$base/$archive_name" || fail 'GitHub 下载失败'
+      archive_valid || fail 'SHA-256 不符，拒绝安装'
+    fi
   fi
-  if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum <"$work/archive")
-  else actual=$(shasum -a 256 <"$work/archive"); fi
-  [ "${actual%% *}" = "$expected" ] || fail 'SHA-256 不符，拒绝安装'
   local core ui
   if [ "$os" = macos ]; then
     command -v unzip >/dev/null || fail '需要 unzip'

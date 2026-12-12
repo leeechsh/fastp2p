@@ -188,8 +188,17 @@ try {
     if ($Package) {
         Copy-Item -LiteralPath $Package -Destination $archive
     } else {
-        Write-Host "Downloading $top.zip"
-        Invoke-WebRequest -UseBasicParsing -Uri "$base/$top.zip" -OutFile $archive
+        $mirror = $base.Replace('https://github.com/', 'https://gh.cslee.cc/')
+        Write-Host "Downloading $top.zip from the mirror"
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$mirror/$top.zip" -OutFile $archive -TimeoutSec 180 -ErrorAction Stop
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash -ne $expected) {
+                throw 'Mirror checksum mismatch'
+            }
+        } catch {
+            Write-Host 'Mirror download or verification failed. Retrying from GitHub.'
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$top.zip" -OutFile $archive -TimeoutSec 300 -ErrorAction Stop
+        }
     }
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -ne $expected) {
         Fail 'SHA-256 mismatch. Refusing to install.'

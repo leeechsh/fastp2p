@@ -301,6 +301,11 @@ def main():
         installers[0].write_text(shell, encoding='utf-8')
         installers[1].write_text(powershell, encoding='ascii')  # see install.ps1.in
         subprocess.run(['bash', '-n', str(installers[0])], check=True)
+        # Stable attachment names for the public installer mirror.
+        for script in list(installers):
+            mirror = script.with_stem('install-mirror')
+            mirror.write_bytes(script.read_bytes())
+            installers.append(mirror)
         if tag.startswith('fastpeer-v'):
             if tag != 'fastpeer-v' + UI_VERSION:
                 raise RuntimeError('Tag does not match ui/VERSION')

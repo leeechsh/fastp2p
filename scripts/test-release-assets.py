@@ -60,7 +60,9 @@ class ReleaseAssets(unittest.TestCase):
             for name, data in expected.items():
                 self.assertEqual((dst/name).read_bytes(), data)
                 self.assertIn(hashlib.sha256(data).hexdigest() + '  ' + name + '\n', manifest)
-            for name in names + ['install.sh', 'install.ps1']:
+            for ext in ('sh', 'ps1'):
+                self.assertEqual((dst/f'install.{ext}').read_bytes(), (dst/f'install-mirror.{ext}').read_bytes())
+            for name in names + ['install.sh', 'install.ps1', 'install-mirror.sh', 'install-mirror.ps1']:
                 self.assertIn('  ' + name + '\n', manifest)
             self.assertIn(TAG, (dst/'install.sh').read_text())
             (dst/'install.ps1').read_text(encoding='ascii')
