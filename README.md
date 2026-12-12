@@ -66,6 +66,33 @@ Open PowerShell as administrator and run:
 
 The script (`install.ps1` in the release) downloads `fastpeer-<version>-windows-x86_64.zip`, checks its SHA-256, installs to `C:\Program Files\fastpeer`, installs the service with the token, and opens the tray as the current user. Without `-Token` it asks for one; leave it empty to install only the service and enter the token later in the tray's settings. The programs are not code-signed, so Windows may warn that the publisher is unknown.
 
+### Moving from 0.1.x or a cslee release to 0.2.0
+
+From 0.2.0 the programs live under the fastpeer paths (see "Installed files"). Older installs are not migrated, and the gateway does not offer them updates. Remove the old install completely with the 0.1.5 script, then install 0.2.0. Removal stops the service and drops tunnels, so have another way into remote machines first.
+
+1. Have the device's 16-digit token ready. A complete removal deletes the node identity, so the device comes back as a new device: the old entry shows offline and can be deleted on the admin page, and its virtual IP and groups must be assigned again.
+2. Remove the old install. On macOS and Linux:
+
+   ```bash
+   curl -fsSL 'https://github.com/leeechsh/fastpeer/releases/download/fastpeer-v0.1.5/install.sh' | bash -s -- --purge
+   ```
+
+   On Windows, in PowerShell as administrator:
+
+   ```powershell
+   & ([scriptblock]::Create((irm 'https://github.com/leeechsh/fastpeer/releases/download/fastpeer-v0.1.5/install.ps1'))) -Purge
+   ```
+
+   The script has the installed core remove the system service, the settings and node identity in `/etc/fastp2p` (`C:\ProgramData\fastp2p` on Windows), the logs and `/usr/local/fastp2p` (`C:\Program Files\fastp2p`), then removes the tray, `FastP2P.app` or `FastPeer.app`, and the command-line entry. It also works for cslee installs.
+3. Check that nothing is left. None of these paths should exist:
+
+   ```bash
+   ls -d /usr/local/fastp2p /etc/fastp2p /Library/LaunchDaemons/top.fastp2p.plist /etc/systemd/system/fastp2p-client.service /etc/init.d/fastp2p 2>/dev/null
+   ```
+
+   On Windows, `Get-Service fastp2p` should find no service, and `C:\Program Files\fastp2p` and `C:\ProgramData\fastp2p` should not exist. The `fastp2p` group (Linux) or `FastP2P Operators` group (Windows) that older releases created is not removed; delete it with `sudo groupdel fastp2p` or `Remove-LocalGroup 'FastP2P Operators'` once nothing uses it.
+4. Install 0.2.0 with the token as described above.
+
 ## Build and release
 
 `build.yml` can be run by hand on any branch; branch builds publish nothing. To publish, push a tag `fastpeer-vX.Y.Z`, where `X.Y.Z` must equal `ui/VERSION` and the `version` in `ui/nsgo.yaml`. If GitHub does not start the run, start it from Actions or run `gh workflow run build.yml -R leeechsh/fastpeer --ref "$TAG"`. Older releases used `fastp2p-client-v2.0.204-cslee.N`; those tags still sort before every `fastpeer-v` tag.

@@ -62,6 +62,33 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.2.0-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastpeer`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
+### 从 0.1.x 或 cslee 版本换到 0.2.0
+
+0.2.0 起程序装在 fastpeer 路径下（见“安装位置”），旧安装不会迁移，网关也不会向旧版下发更新。先用 0.1.5 的脚本彻底卸载，再装 0.2.0。卸载会停止服务、断开隧道，远程机器请先准备好其他登录方式。
+
+1. 准备好这台设备的 16 位接入 Token。彻底卸载会删除节点身份，重装后它在网关上是一台新设备：旧条目会显示离线，可在管理页删除，组网 IP 和分组要重新分配。
+2. 彻底卸载旧版。macOS 和 Linux：
+
+   ```bash
+   curl -fsSL 'https://github.com/leeechsh/fastpeer/releases/download/fastpeer-v0.1.5/install.sh' | bash -s -- --purge
+   ```
+
+   Windows 在管理员 PowerShell 中运行：
+
+   ```powershell
+   & ([scriptblock]::Create((irm 'https://github.com/leeechsh/fastpeer/releases/download/fastpeer-v0.1.5/install.ps1'))) -Purge
+   ```
+
+   脚本调用已安装的旧核心删除系统服务、`/etc/fastp2p`（Windows 为 `C:\ProgramData\fastp2p`）下的配置和节点身份、日志和 `/usr/local/fastp2p`（Windows 为 `C:\Program Files\fastp2p`），再删除托盘、`FastP2P.app`/`FastPeer.app` 和命令行入口。cslee 版本的安装也适用。
+3. 确认没有残留。下列路径都应不存在：
+
+   ```bash
+   ls -d /usr/local/fastp2p /etc/fastp2p /Library/LaunchDaemons/top.fastp2p.plist /etc/systemd/system/fastp2p-client.service /etc/init.d/fastp2p 2>/dev/null
+   ```
+
+   Windows 上 `Get-Service fastp2p` 应报告找不到服务，`C:\Program Files\fastp2p` 和 `C:\ProgramData\fastp2p` 应不存在。旧版创建的用户组 `fastp2p`（Linux）或 `FastP2P Operators`（Windows）不会自动删除；不再需要时用 `sudo groupdel fastp2p` 或 `Remove-LocalGroup 'FastP2P Operators'` 删除。
+4. 按上面的“macOS 与 Linux”或“Windows”安装 0.2.0，带上 Token。
+
 ### 构建和发布
 
 `build.yml` 支持手动选分支构建，分支构建不发布。发布需推送标签 `fastpeer-vX.Y.Z`，`X.Y.Z` 必须与 `ui/VERSION` 和 `ui/nsgo.yaml` 的 `version` 一致。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastpeer --ref "$TAG"`。
