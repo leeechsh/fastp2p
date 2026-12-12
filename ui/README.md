@@ -40,7 +40,7 @@ Windows 和 macOS 托盘、Linux TUI 均可选择「检查更新」。只读账�
 Windows PowerShell 检查示例。GUI 程序接入管道可等待它输出完毕。
 
 ```powershell
-& "$env:ProgramFiles\fastp2p\fastpeer.exe" update --check | Out-Host
+& "$env:ProgramFiles\fastpeer\fastpeer.exe" update --check | Out-Host
 ```
 
 macOS 在终端执行 `/Applications/FastPeer.app/Contents/MacOS/fastpeer update --check`。Linux 检查使用 `fastpeer update --check`，安装使用 `sudo fastpeer update`。安装时会重启服务，正在使用的隧道会暂时中断。完成后重新打开托盘或 TUI 加载新的界面文件。
@@ -49,12 +49,11 @@ macOS 在终端执行 `/Applications/FastPeer.app/Contents/MacOS/fastpeer update
 
 ## 一键安装
 
-客户端仓库的 `scripts/install.sh.in`（macOS、Linux）和 `scripts/install.ps1.in`（Windows）是安装脚本模板。发布时 `scripts/render_installer.py` 写入版本、下载地址、各安装包的 SHA-256 和内置网关，生成 Release 里的 `install.sh` 和 `install.ps1`。网关域名下的 `macos/install`、`linux/install` 都提供 `install.sh`，`windows/install` 提供 `install.ps1`。
+客户端仓库的 `scripts/install.sh.in`（macOS、Linux）和 `scripts/install.ps1.in`（Windows）是安装脚本模板。发布时 `scripts/render_installer.py` 写入版本、下载地址、各安装包的 SHA-256 和内置网关，生成 Release 里的 `install.sh` 和 `install.ps1`。统一入口从 GitHub 最新正式版提供对应的镜像脚本：macOS 和 Linux 使用同一 Shell 脚本，Windows 使用 PowerShell 脚本。
 
 ```sh
-curl -fsSL 'https://fastpeer.cslee.cc/linux/install' | bash -s -- --token 1234567890123456
-curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash            # 在终端询问 Token，可留空
-curl -fsSL 'https://fastpeer.cslee.cc/linux/install' | bash -s -- --server vpn.example.com:27183 --no-prompt
+curl -fsSL 'https://gh.cslee.cc/fastpeer/install' | bash            # 在终端询问 Token，可留空
+curl -fsSL 'https://gh.cslee.cc/fastpeer/install' | bash -s -- --server vpn.example.com:27183 --no-prompt
 ```
 
 脚本先下载并校验安装包，再询问 Token，最后用 sudo 一次完成安装：
@@ -79,7 +78,7 @@ sudo fastpeer disconnect
 
 其他选项：`--no-connect` 只保存不连接，`--package 文件` 使用已下载的安装包（仍校验 SHA-256），`--dry-run` 只下载校验，`--uninstall` 卸载并保留配置，`--purge` 卸载并删除配置。支持 macOS arm64、x86_64（在 Rosetta 下运行时也装 arm64 版），Linux x86_64、aarch64；Linux 的核心静态链接，不依赖 glibc 版本。
 
-Windows 在管理员 PowerShell 中运行 `& ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token 1234567890123456`。脚本校验 zip 和核心的控制接口版本，把 `fastp2p.exe` 和 `fastpeer.exe` 装到 `C:\Program Files\fastp2p`，有 Token 时运行 `fastp2p install --service`（Token 经环境变量传入，不出现在命令行），没有时运行 `setup-service`，最后以当前用户打开托盘。还支持 `-NoPrompt`、`-Package`、`-DryRun`、`-Uninstall`、`-Purge`。脚本只用 ASCII 字符，避免 Windows PowerShell 5 按本地代码页读错。
+Windows 在管理员 PowerShell 中运行 `& ([scriptblock]::Create((irm 'https://gh.cslee.cc/fastpeer/install?os=windows')))`。脚本校验 zip 和核心的控制接口版本，把 `fastp2p.exe` 和 `fastpeer.exe` 装到 `C:\Program Files\fastpeer`，有 Token 时运行 `fastp2p install --service`（Token 经环境变量传入，不出现在命令行），没有时运行 `setup-service`，最后以当前用户打开托盘。还支持 `-NoPrompt`、`-Package`、`-DryRun`、`-Uninstall`、`-Purge`。脚本只用 ASCII 字符，避免 Windows PowerShell 5 按本地代码页读错。
 
 ### 打包
 
