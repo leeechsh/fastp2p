@@ -60,7 +60,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 & ([scriptblock]::Create((irm 'https://fastpeer.cslee.cc/windows/install'))) -Token '<16位接入Token>'
 ```
 
-脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.2.1-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastpeer`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
+脚本（Release 里的 `install.ps1`）下载 `fastpeer-0.2.2-windows-x86_64.zip`，核对 SHA-256，安装到 `C:\Program Files\fastpeer`，用 Token 安装系统服务，然后以当前用户打开托盘。不带 `-Token` 时会询问，留空则只装服务，之后在托盘的设置窗口填写。程序没有代码签名，Windows 可能提示来源未知。
 
 ### 从 0.1.x 或 cslee 版本换到 0.2.0
 
@@ -97,9 +97,9 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 | 文件 | 用途 |
 | --- | --- |
-| `fastpeer-0.2.1-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
-| `fastpeer-0.2.1-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
-| `fastpeer-0.2.1-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
+| `fastpeer-0.2.2-macos-{arm64,x86_64}.zip` | FastPeer.app，内含后台程序 |
+| `fastpeer-0.2.2-windows-x86_64.zip` | 托盘 `fastpeer.exe` 和 `fastp2p.exe` |
+| `fastpeer-0.2.2-linux-{x86_64,aarch64}.tar.gz` | 终端界面 `fastpeer` 和静态链接的 `fastp2p` |
 | `fastp2p-macos-*`、`fastp2p-linux-static-*`、`fastp2p-windows-x86_64.exe` | 从上面的包里取出的后台程序，供网关推送更新 |
 | `install.sh`、`install.ps1` | 写入了本版本摘要的安装脚本 |
 | `update.json` | Ed25519 签名的正式版清单，包含五个平台的整包及核心大小、SHA-256 |
