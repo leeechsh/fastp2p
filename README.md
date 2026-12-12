@@ -91,7 +91,7 @@ From 0.2.0 the programs live under the fastpeer paths (see "Installed files"). O
    ```
 
    On Windows, `Get-Service fastp2p` should find no service, and `C:\Program Files\fastp2p` and `C:\ProgramData\fastp2p` should not exist. The `fastp2p` group (Linux) or `FastP2P Operators` group (Windows) that older releases created is not removed; delete it with `sudo groupdel fastp2p` or `Remove-LocalGroup 'FastP2P Operators'` once nothing uses it.
-4. Install 0.2.0 with the token as described above.
+4. Install the latest release with the token as described above.
 
 ## Build and release
 
