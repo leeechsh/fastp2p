@@ -17,7 +17,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/leeechsh/fastp2p/ui/internal/manifest"
+	"github.com/leeechsh/fastpeer/ui/internal/manifest"
 )
 
 func assetOf(name string, b []byte) asset {

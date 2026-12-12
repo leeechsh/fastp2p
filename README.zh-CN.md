@@ -6,7 +6,7 @@
 
 这个分支基于 [windows0041/fastp2p](https://github.com/windows0041/fastp2p)，默认连接 `fastpeer.cslee.cc:27183`。安装包只内置网关地址与公开 CA。请使用此网关的 16 位接入 Token，妥善保管凭据。自建网关当前没有中继，直连失败时无法转发数据。
 
-[下载客户端](https://github.com/leeechsh/fastp2p/releases/latest) · [查看构建](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
+[下载客户端](https://github.com/leeechsh/fastpeer/releases/latest) · [查看构建](https://github.com/leeechsh/fastpeer/actions/workflows/build.yml)
 
 本项目基于 [OpenP2P](https://github.com/openp2p-cn/openp2p)，在移植到 C 语言的过程中参考并学习了 [EasyTier](https://github.com/EasyTier/EasyTier) 等优秀开源项目的设计。
 
@@ -64,7 +64,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 ### 构建和发布
 
-`build.yml` 支持手动选分支构建，分支构建不发布。发布需推送标签 `fastpeer-vX.Y.Z`，`X.Y.Z` 必须与 `ui/VERSION` 和 `ui/nsgo.yaml` 的 `version` 一致。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。
+`build.yml` 支持手动选分支构建，分支构建不发布。发布需推送标签 `fastpeer-vX.Y.Z`，`X.Y.Z` 必须与 `ui/VERSION` 和 `ui/nsgo.yaml` 的 `version` 一致。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastpeer --ref "$TAG"`。
 
 每个平台的任务先编译后台程序并测试，再编译界面并用 `ui/scripts/package.py` 打包。所有平台通过后，发布任务上传：
 

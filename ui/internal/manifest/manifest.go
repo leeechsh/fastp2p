@@ -14,7 +14,7 @@ import (
 	"strings"
 )
 
-const Repository = "leeechsh/fastp2p"
+const Repository = "leeechsh/fastpeer"
 const Latest = "https://github.com/" + Repository + "/releases/latest/download/update.json"
 const MaxSize = 64 << 10
 

@@ -116,7 +116,7 @@ def signed_index(tag, files, key_pem, public_key=PUBLIC_KEY, openssl='openssl'):
     if any(not 0 < p.stat().st_size <= LIMIT for p in files):
         raise RuntimeError('Invalid release asset size')
     assets = [dict(name=p.name, size=p.stat().st_size, digest='sha256:' + digest(p)) for p in files]
-    payload = json.dumps(dict(schema=1, repository='leeechsh/fastp2p', tag=tag,
+    payload = json.dumps(dict(schema=1, repository='leeechsh/fastpeer', tag=tag,
                               assets=assets),
                          sort_keys=True, separators=(',', ':')).encode()
     with tempfile.TemporaryDirectory() as tmp:

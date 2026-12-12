@@ -17,7 +17,7 @@ from render_installer import render  # noqa: E402
 
 TAG = 'fastp2p-client-v2.0.204-cslee.9'
 UI_VERSION = (Path(__file__).resolve().parents[1] / 'ui' / 'VERSION').read_text().strip()
-BASE = 'https://github.com/leeechsh/fastp2p/releases/download/' + TAG
+BASE = 'https://github.com/leeechsh/fastpeer/releases/download/' + TAG
 TARGETS = ['macos-arm64', 'macos-x86_64', 'linux-x86_64', 'linux-aarch64', 'windows-x86_64']
 CORE = '''#!/bin/sh
 echo "core $*" >>"$FIXTURE/log"

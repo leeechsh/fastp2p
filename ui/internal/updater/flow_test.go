@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/leeechsh/fastp2p/ui/internal/control"
+	"github.com/leeechsh/fastpeer/ui/internal/control"
 )
 
 // No service manager, credential, root access, or external network. Execute

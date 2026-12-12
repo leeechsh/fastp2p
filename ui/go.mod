@@ -1,4 +1,4 @@
-module github.com/leeechsh/fastp2p/ui
+module github.com/leeechsh/fastpeer/ui
 
 go 1.27.5
 

@@ -3,8 +3,8 @@ package main
 import (
 	"errors"
 
-	"github.com/leeechsh/fastp2p/ui/internal/control"
-	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/leeechsh/fastpeer/ui/internal/control"
+	"github.com/leeechsh/fastpeer/ui/internal/service"
 	"github.com/nsgo-dev/nsgo/core"
 	"net"
 	"reflect"

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/leeechsh/fastp2p/ui/internal/control"
-	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/leeechsh/fastpeer/ui/internal/control"
+	"github.com/leeechsh/fastpeer/ui/internal/service"
 )
 
 // fakeControl answers like the C service: configure saves, connect goes online.

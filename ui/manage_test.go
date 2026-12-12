@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/leeechsh/fastpeer/ui/internal/service"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )

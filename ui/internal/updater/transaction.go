@@ -15,8 +15,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/leeechsh/fastp2p/ui/internal/control"
-	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/leeechsh/fastpeer/ui/internal/control"
+	"github.com/leeechsh/fastpeer/ui/internal/service"
 )
 
 // The backup never contains settings, keys, sockets or service definitions.

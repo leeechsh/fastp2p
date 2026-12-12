@@ -391,7 +391,7 @@ jobs:
     # jobs only test the core, but a release must not ship anything they rejected.
     environment: fastpeer-release
     needs: [macos, cross-windows, linux, windows, musl]
-    if: github.repository == 'leeechsh/fastp2p' && (startsWith(github.ref, 'refs/tags/fastp2p-client-v') || startsWith(github.ref, 'refs/tags/fastpeer-v'))
+    if: github.repository == 'leeechsh/fastpeer' && (startsWith(github.ref, 'refs/tags/fastp2p-client-v') || startsWith(github.ref, 'refs/tags/fastpeer-v'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write

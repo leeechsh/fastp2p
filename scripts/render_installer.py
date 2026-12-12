@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-REPOSITORY = 'leeechsh/fastp2p'
+REPOSITORY = 'leeechsh/fastpeer'
 UI_VERSION = (HERE.parent / "ui" / "VERSION").read_text().strip()
 if not re.fullmatch(r"\d+\.\d+\.\d+", UI_VERSION):
     raise ValueError("Invalid FastPeer version")

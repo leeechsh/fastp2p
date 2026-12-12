@@ -6,7 +6,7 @@ The desktop tray and the Linux terminal UI are called **FastPeer**. The backgrou
 
 This fork is based on [windows0041/fastp2p](https://github.com/windows0041/fastp2p) and connects to `fastpeer.cslee.cc:27183` by default. Packages embed only the gateway address and the public CA. You need a 16-digit access token for this gateway; keep it private. The self-hosted gateway has no relay, so if a direct connection fails, no traffic can flow between those two peers.
 
-[Download](https://github.com/leeechsh/fastp2p/releases/latest) · [Builds](https://github.com/leeechsh/fastp2p/actions/workflows/build.yml)
+[Download](https://github.com/leeechsh/fastpeer/releases/latest) · [Builds](https://github.com/leeechsh/fastpeer/actions/workflows/build.yml)
 
 The project is based on [OpenP2P](https://github.com/openp2p-cn/openp2p). The C port learned from the design of [EasyTier](https://github.com/EasyTier/EasyTier) and other open-source projects.
 
@@ -68,7 +68,7 @@ The script (`install.ps1` in the release) downloads `fastpeer-<version>-windows-
 
 ## Build and release
 
-`build.yml` can be run by hand on any branch; branch builds publish nothing. To publish, push a tag `fastpeer-vX.Y.Z`, where `X.Y.Z` must equal `ui/VERSION` and the `version` in `ui/nsgo.yaml`. If GitHub does not start the run, start it from Actions or run `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`. Older releases used `fastp2p-client-v2.0.204-cslee.N`; those tags still sort before every `fastpeer-v` tag.
+`build.yml` can be run by hand on any branch; branch builds publish nothing. To publish, push a tag `fastpeer-vX.Y.Z`, where `X.Y.Z` must equal `ui/VERSION` and the `version` in `ui/nsgo.yaml`. If GitHub does not start the run, start it from Actions or run `gh workflow run build.yml -R leeechsh/fastpeer --ref "$TAG"`. Older releases used `fastp2p-client-v2.0.204-cslee.N`; those tags still sort before every `fastpeer-v` tag.
 
 Pushing to `main` does not start CI. Run the workflow on `main` by hand and let it pass before tagging, so that problems such as Windows-only test failures show up before a release.
 

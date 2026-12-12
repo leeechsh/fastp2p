@@ -23,7 +23,7 @@
 #include <unistd.h>
 #endif
 
-#define FP_REPOSITORY "leeechsh/fastp2p"
+#define FP_REPOSITORY "leeechsh/fastpeer"
 #define FP_API "https://api.github.com/repos/" FP_REPOSITORY "/releases/latest"
 #define FP_DOWNLOAD "https://github.com/" FP_REPOSITORY "/releases/download/"
 #define FP_MAX_JSON OP_FRAME_LIMIT

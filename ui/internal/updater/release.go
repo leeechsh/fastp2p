@@ -20,8 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/leeechsh/fastp2p/ui/internal/manifest"
-	"github.com/leeechsh/fastp2p/ui/internal/service"
+	"github.com/leeechsh/fastpeer/ui/internal/manifest"
+	"github.com/leeechsh/fastpeer/ui/internal/service"
 )
 
 const (
