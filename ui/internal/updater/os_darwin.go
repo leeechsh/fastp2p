@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -18,7 +19,14 @@ func elevate(helper, tag string) error {
 	return nil
 }
 func detach(helper, tag, id string) error {
-	return command("/bin/launchctl", "submit", "-l", "top.fastpeer.update."+id, "--", helper, "--supervise-update", tag, id)
+	// launchd tears down the service's process group on bootout. Give the
+	// supervisor its own session so it can restart the service and then exit.
+	cmd := exec.Command(helper, "--supervise-update", tag, id)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 func (l layout) lifecycle(ready func(string, bool) error) lifecycle {
 	ctl := func(args ...string) error { return command("/bin/launchctl", args...) }
