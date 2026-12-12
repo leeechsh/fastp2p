@@ -98,20 +98,6 @@ Both the gateway and the updater fetch `releases/latest/download/update.json` fr
 
 `.fastpeer-state` in the system install directory holds the exclusive lock, temporary files and a snapshot of the previous version. After a restart, the local status interface must report the target version for 5 consecutive seconds and match the previous connection intent: a manually updated device may be online, connecting or reconnecting. A gateway order requires the device to sign in again. A deliberately disconnected device stays stopped. Explicit local errors fail the health check. If that does not happen within 90 seconds, or the replacement is interrupted, or the service fails to start, the whole set is restored. Recovery needs the service manager and install directory to be usable; if it fails, `pending` and the backup are kept. After a power loss or a killed update, the next run of the updater's install flow tries to recover first. Tunnels drop briefly during an update. The health check does not test whether hole punching works between any two devices.
 
-### Older core-only clients
-
-The following describes older clients using the GitHub API. Current FastPeer builds require the signed full-package updater for a gateway order.
-
-Release builds of the CLI accept an upgrade notice from the gateway after an administrator selects the device on the gateway's "Client updates" page and allows a restart. The client then queries the [latest release of this repository](https://github.com/leeechsh/fastp2p/releases/latest) itself, and accepts it only if its tag matches the notice exactly and is newer than the current tag. Run `fastp2p --release-tag` to see the full tag. Local builds report `development` and refuse remote updates. To disable this, set `FASTP2P_DISABLE_GITHUB_UPDATE=1` in the service environment and restart the service.
-
-Because the client only accepts the release marked Latest, a client can only be updated to the current Latest release.
-
-- Supported on macOS arm64 and x86_64, Linux x86_64 and aarch64, and Windows x64 installed as a service. Without the full-package updater, a gateway update replaces only the service binary. Releases no longer include armv7, riscv64, mips64el and similar platforms, and the gateway page shows that the latest release has no file for them. Android and the embedded SDK ignore update notices.
-- The client reaches the GitHub API, GitHub downloads and the release CDN through the public TLS trust chain; the gateway does not download anything for it. Linux needs the system CA certificates. The update is refused if the network is restricted, the API is rate-limited, or no matching file is found. Each client downloads at most one file at a time, with a 60-second cooldown after each attempt.
-- Before installing, the client checks the file size and SHA-256 from the GitHub API, and rejects extra download URLs, digests, scripts and downgrades. After the file passes, the client runs its `--release-tag` to confirm the target version. Verification relies on GitHub release permissions and the build workflow; there is no separate offline signing key.
-- Tunnels drop briefly during the replacement; the configuration and identity are kept. macOS and Linux use the core's start-up trial and recovery. On Windows, the service update helper replaces the binary and checks that it starts. Whether an older version can roll back a failed start depends on that version.
-- Tagged builds in GitHub Actions write the version in automatically. The release script extracts the service binary from a fixed path in each UI package, attaches it to the release under its original name, and checks that every file contains the target tag.
-
 ## Which network interface does hole punching use?
 
 By default, public NAT/STUN probes, TCP hole punching and UDP/QUIC peer traffic pick an outbound interface separately for IPv4 and IPv6. The shared UDP port picks the interface per packet and still receives LAN traffic. Gateway sign-in (WSS), normal application forwarding, loopback, private ranges and the shared range `100.64.0.0/10` keep the system routes.

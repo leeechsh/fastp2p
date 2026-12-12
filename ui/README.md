@@ -156,7 +156,7 @@ FASTP2P_UI_SOCKET="$HOME/.fastp2p-ui-preview/control.sock" ./fastpeer
 
 临时修改配置时，退出普通托盘，右键以管理员身份运行 `fastpeer.exe`。长期授权时，仅将可信用户加入本机 `FastPeer Operators` 组。新建组后需要重启客户端服务，网络会短暂中断。新增成员需注销后重新登录。安装、更新和卸载系统服务仍要求管理员授权。
 
-cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.sock`，也不要放宽安装目录或配置文件权限。旧版的网关升级流程只替换核心，首次迁移请使用完整安装脚本。
+cslee.8 只有管理接口。不要手工向 Users 或 Everyone 开放 `control.sock`，也不要放宽安装目录或配置文件权限。cslee 版本的客户端不能远程更新到 FastPeer，须卸载后用安装脚本重新安装。
 
 ## 本机控制接口
 

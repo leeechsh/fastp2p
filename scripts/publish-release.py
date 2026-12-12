@@ -103,8 +103,6 @@ def prepare(kind, incoming, output):
 # The public key is compiled into both consumers. Refuse to publish a release
 # that they cannot verify, including when the Actions secret is misconfigured.
 PUBLIC_KEY = Path(__file__).resolve().parents[1] / 'ui/internal/manifest/release.pub'
-BRIDGE_CORES = ('fastp2p-macos-arm64', 'fastp2p-macos-x86_64', 'fastp2p-linux-static-x86_64',
-                'fastp2p-linux-static-aarch64', 'fastp2p-windows-x86_64.exe')
 
 
 def signed_index(tag, files, key_pem, public_key=PUBLIC_KEY, openssl='openssl'):
@@ -119,7 +117,7 @@ def signed_index(tag, files, key_pem, public_key=PUBLIC_KEY, openssl='openssl'):
         raise RuntimeError('Invalid release asset size')
     assets = [dict(name=p.name, size=p.stat().st_size, digest='sha256:' + digest(p)) for p in files]
     payload = json.dumps(dict(schema=1, repository='leeechsh/fastp2p', tag=tag,
-                              assets=assets, cslee9_cores=BRIDGE_CORES),
+                              assets=assets),
                          sort_keys=True, separators=(',', ':')).encode()
     with tempfile.TemporaryDirectory() as tmp:
         key = Path(tmp) / 'signing.pem'

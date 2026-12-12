@@ -64,7 +64,7 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 
 ### 构建和发布
 
-`build.yml` 支持手动选分支构建。发布需推送匹配客户端版本的标签 `fastp2p-client-vX.Y.Z-cslee.N`，其中 N 从 1 递增。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。分支构建不发布。
+`build.yml` 支持手动选分支构建，分支构建不发布。发布需推送标签 `fastpeer-vX.Y.Z`，`X.Y.Z` 必须与 `ui/VERSION` 和 `ui/nsgo.yaml` 的 `version` 一致。若 GitHub 未自动启动，在 Actions 里选该标签运行，或执行 `gh workflow run build.yml -R leeechsh/fastp2p --ref "$TAG"`。
 
 每个平台的任务先编译后台程序并测试，再编译界面并用 `ui/scripts/package.py` 打包。所有平台通过后，发布任务上传：
 
@@ -89,18 +89,6 @@ curl -fsSL 'https://fastpeer.cslee.cc/macos/install' | bash -s -- --token '<16�
 网关和更新器各自读取公开 Release 的 `releases/latest/download/update.json`，用内置 Ed25519 公钥验证载荷。本机确认后，提权更新器再次验签、核对目标标签。手动更新只需本机服务、GitHub 下载站和发行 CDN 可用。网关也只能指定正式版标签和任务 ID，不能指定下载地址、校验值、命令、目录或回退版本。更新程序核对整包与独立核心的大小和摘要，检查服务标签、控制 ABI、配置兼容性和界面版本。macOS 会检查应用包签名结构。验证通过才暂停服务并替换应用、更新程序与核心。配置和身份文件不在替换范围内。
 
 系统安装目录内的 `.fastpeer-state` 用于排他锁、临时文件和上一版快照。重启后，本机状态接口须连续 5 秒报告目标版本，并满足原连接意图。手动更新接受已登录、连接中或重连中，明确报错无法通过。网关下发仍要求重新登录。主动断开的设备须保持停止。90 秒内未满足、替换中断或启动失败会触发整套恢复。恢复依赖服务管理器与安装目录可用，恢复失败时保留 `pending` 和备份。断电或更新进程被强杀后，下一次进入更新程序的安装流程会先尝试恢复。更新期间隧道会短暂中断。健康检查不验证任意两台设备间的打洞成功率。
-
-#### 旧客户端的核心更新
-
-以下描述使用 GitHub API 的旧版核心。当前 FastPeer 收到网关指令时要求已安装支持签名校验的整包更新器。
-
-正式版 CLI 支持管理员在网关的“客户端更新”页面选择设备、确认重启后通知升级。客户端自行查询 [固定仓库的最新正式版](https://github.com/leeechsh/fastp2p/releases/latest)，仅接受与通知完全一致、且比当前标签更新的版本。按主版本、次版本、补丁和 cslee 编号逐项比较。用 `fastp2p --release-tag` 查看完整标签。普通本地构建显示 `development`，不接受远程更新。可在客户端服务环境中设置 `FASTP2P_DISABLE_GITHUB_UPDATE=1` 并重启服务以停用。
-
-- 支持 macOS arm64、x86_64，Linux x86_64、aarch64，以及已安装为系统服务的 Windows x64。未安装整包更新程序时，网关更新只替换后台程序。armv7、riscv64、mips64el 等平台的 Release 已不再提供文件，网关页面会显示“最新版没有这个平台的文件”。Android 和嵌入式 SDK 不接受此指令。
-- 客户端使用公共 TLS 信任链访问 GitHub API、GitHub 下载地址和发行文件 CDN，无需网关代下载。Linux 需安装系统 CA 证书。网络受限、API 限流或查不到对应文件时拒绝升级。每台客户端最多同时下载一份，发起后有 60 秒冷却。
-- 安装前核对 GitHub API 中的文件大小和 SHA-256，拒绝额外的下载地址、摘要、脚本和降级指令。文件通过校验后再运行其 `--release-tag` 核对目标版本。校验依赖 GitHub 的发布权限和构建流程，未使用独立的离线签名密钥。
-- 替换时会短暂断开隧道，保留现有配置和身份。macOS 和 Linux 沿用核心启动试用与恢复机制，Windows 由服务更新助手完成替换和启动检查。旧版本是否支持启动失败回退取决于其自身实现。
-- GitHub Actions 通过正式标签构建时自动写入版本。发布脚本从界面安装包中提取固定路径的常规文件，以原来的文件名附加到 Release，并检查每个文件都包含目标标签。
 
 ### 公网打洞使用哪个网络出口？
 

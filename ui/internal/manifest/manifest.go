@@ -17,7 +17,6 @@ import (
 const Repository = "leeechsh/fastp2p"
 const Latest = "https://github.com/" + Repository + "/releases/latest/download/update.json"
 const MaxSize = 64 << 10
-const Bridge = "fastp2p-client-v2.0.204-cslee.9"
 
 //go:embed release.pub
 var PublicKey string
@@ -32,11 +31,10 @@ type Asset struct {
 	Digest string `json:"digest"`
 }
 type Index struct {
-	Schema       int      `json:"schema"`
-	Repository   string   `json:"repository"`
-	Tag          string   `json:"tag"`
-	Assets       []Asset  `json:"assets"`
-	BridgeAssets []string `json:"cslee9_cores,omitempty"`
+	Schema     int     `json:"schema"`
+	Repository string  `json:"repository"`
+	Tag        string  `json:"tag"`
+	Assets     []Asset `json:"assets"`
 }
 
 func Names(tag, target string) (string, string) {
@@ -67,10 +65,9 @@ func Verify(data []byte, publicPEM string) (Index, error) {
 		return Index{}, errors.New("更新清单格式、来源或正式版本无效")
 	}
 	allowed := make(map[string]bool)
-	bridge := make(map[string]bool)
 	for _, t := range targets {
 		a, c := Names(index.Tag, t)
-		allowed[a], allowed[c], bridge[c] = true, true, true
+		allowed[a], allowed[c] = true, true
 	}
 	for _, a := range index.Assets {
 		if !allowed[a.Name] || a.Size <= 0 || a.Size > 128<<20 || !digest.MatchString(a.Digest) {
@@ -80,12 +77,6 @@ func Verify(data []byte, publicPEM string) (Index, error) {
 	}
 	if len(allowed) != 0 {
 		return Index{}, errors.New("更新清单缺少平台发行文件")
-	}
-	for _, name := range index.BridgeAssets {
-		if !bridge[name] {
-			return Index{}, errors.New("过渡版本平台无效")
-		}
-		delete(bridge, name)
 	}
 	return index, nil
 }
