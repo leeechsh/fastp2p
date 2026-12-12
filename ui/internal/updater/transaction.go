@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/leeechsh/fastpeer/ui/internal/control"
+	"github.com/leeechsh/fastpeer/ui/internal/manifest"
 	"github.com/leeechsh/fastpeer/ui/internal/service"
 )
 
@@ -335,7 +336,9 @@ func (l layout) apply(target string, notify func() error) error {
 			return notify()
 		}
 		return nil
-	}, Latest)
+	}, func(ctx context.Context) (Release, error) {
+		return latestFor(ctx, platform(), manifest.PublicKey, target)
+	})
 }
 
 func (l layout) install(target string, status control.Status, life lifecycle, notify func() error, lookup func(context.Context) (Release, error)) error {

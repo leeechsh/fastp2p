@@ -79,7 +79,7 @@ func (l layout) launch(tag string) int {
 	if err := detach(l.path(l.helper), tag, id); err != nil {
 		return 46
 	}
-	until := time.Now().Add(330 * time.Second)
+	until := time.Now().Add(450 * time.Second)
 	for time.Now().Before(until) {
 		data, err := os.ReadFile(file)
 		if err == nil {

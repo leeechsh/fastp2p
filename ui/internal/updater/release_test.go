@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/leeechsh/fastpeer/ui/internal/manifest"
@@ -152,10 +153,42 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(q *http.Request) (*http.Response, error) { return f(q) }
 
+func TestMirrorManifestFallback(t *testing.T) {
+	original := client
+	t.Cleanup(func() { client = original })
+	data, pub := signTest(t, testIndex("fastpeer-v1.2.3"))
+	for _, reason := range []string{"http", "signature", "outdated"} {
+		t.Run(reason, func(t *testing.T) {
+			var hosts []string
+			wanted := "fastpeer-v1.2.3"
+			if reason == "outdated" {
+				wanted = "fastpeer-v1.2.4"
+			}
+			client = &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+				hosts = append(hosts, req.URL.Host)
+				body, status := data, 200
+				if req.URL.Host == "gh.cslee.cc" {
+					if reason == "http" {
+						status = 502
+					}
+					if reason == "signature" {
+						body = []byte("{}")
+					}
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(bytes.NewReader(body))}, nil
+			})}
+			r, err := latestFor(context.Background(), "linux-x86_64", pub, wanted)
+			if err != nil || r.Tag != "fastpeer-v1.2.3" || strings.Join(hosts, ",") != "gh.cslee.cc,github.com" {
+				t.Fatal(hosts, r.Tag, err)
+			}
+		})
+	}
+}
+
 func TestPackageDownload(t *testing.T) {
 	before := client
 	t.Cleanup(func() { client = before })
-	for _, variant := range []string{"ok", "tamper", "duplicate", "link", "wrong-core", "missing"} {
+	for _, variant := range []string{"ok", "mirror-corrupt", "tamper", "duplicate", "link", "wrong-core", "missing"} {
 		t.Run(variant, func(t *testing.T) {
 			var data bytes.Buffer
 			w := zip.NewWriter(&data)
@@ -196,7 +229,10 @@ func TestPackageDownload(t *testing.T) {
 				data.Bytes()[1] ^= 1
 			}
 			client = &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
-				if req.URL.String() != "https://github.com/"+repo+"/releases/download/"+r.Tag+"/"+a {
+				if variant == "mirror-corrupt" && req.URL.Host == "gh.cslee.cc" {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("truncated package"))}, nil
+				}
+				if (req.URL.Host != "github.com" && req.URL.Host != "gh.cslee.cc") || req.URL.Path != "/"+repo+"/releases/download/"+r.Tag+"/"+a {
 					t.Fatal(req.URL)
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data.Bytes()))}, nil
@@ -207,7 +243,7 @@ func TestPackageDownload(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = r.download(context.Background(), stage)
-			if (err == nil) != (variant == "ok") {
+			if (err == nil) != (variant == "ok" || variant == "mirror-corrupt") {
 				t.Fatalf("download result: %v", err)
 			}
 			if _, e := os.Stat(filepath.Join(root, "outside")); !os.IsNotExist(e) {

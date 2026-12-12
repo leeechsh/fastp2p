@@ -72,7 +72,7 @@ func TestUpdateFlow(t *testing.T) {
 			client = &http.Client{Transport: transport(func(q *http.Request) (*http.Response, error) {
 				requests++
 				data := meta
-				if q.URL.String() != latest {
+				if !strings.HasSuffix(q.URL.Path, "/update.json") {
 					data = buf.Bytes()
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data))}, nil
@@ -117,7 +117,7 @@ func TestUpdateFlow(t *testing.T) {
 			if source == "changed-latest" {
 				target = "fastpeer-v1.1.1"
 			}
-			lookup := func(ctx context.Context) (Release, error) { return latestFor(ctx, "linux-x86_64", pub) }
+			lookup := func(ctx context.Context) (Release, error) { return latestFor(ctx, "linux-x86_64", pub, target) }
 			err := l.install(target, status, life, notify, lookup)
 			if source == "invalid-profile" || source == "changed-latest" || source == "login-timeout" {
 				if err == nil || probe(l.path(l.core), "--release-tag") != old || probe(l.path(l.ui), "--version") != "FastPeer 1.0.0" {

@@ -25,6 +25,8 @@ import (
 )
 
 const (
+	mirror = "https://gh.cslee.cc"
+	github = "https://github.com"
 	repo   = manifest.Repository
 	latest = manifest.Latest
 	prefix = "fastpeer-v"
@@ -87,12 +89,30 @@ func open(ctx context.Context, url string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 func Latest(ctx context.Context) (Release, error) {
-	return latestFor(ctx, platform(), manifest.PublicKey)
+	return latestFor(ctx, platform(), manifest.PublicKey, "")
 }
-func latestFor(ctx context.Context, target, publicKey string) (Release, error) {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+
+// Each origin has its own deadline so a stalled mirror cannot consume the GitHub retry.
+func latestFor(ctx context.Context, target, publicKey, wantedTag string) (Release, error) {
+	path := strings.TrimPrefix(latest, github)
+	release, mirrorErr := readManifest(ctx, mirror+path, target, publicKey, 8*time.Second)
+	if mirrorErr == nil && (wantedTag == "" || release.Tag == wantedTag) {
+		return release, nil
+	}
+	if ctx.Err() != nil {
+		return Release{}, ctx.Err()
+	}
+	release, err := readManifest(ctx, latest, target, publicKey, 20*time.Second)
+	if err != nil {
+		return Release{}, errors.Join(mirrorErr, err)
+	}
+	return release, nil
+}
+
+func readManifest(ctx context.Context, url, target, publicKey string, timeout time.Duration) (Release, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	body, err := open(ctx, latest)
+	body, err := open(ctx, url)
 	if err != nil {
 		return Release{}, err
 	}
@@ -124,27 +144,43 @@ func matches(a asset, reader io.Reader) bool {
 	return err == nil && n == a.Size && a.Digest == "sha256:"+hex.EncodeToString(h.Sum(nil))
 }
 func (r Release) download(ctx context.Context, dir string) error {
-	ctx, cancel := context.WithTimeout(ctx, 240*time.Second)
+	path := "/" + repo + "/releases/download/" + r.Tag + "/" + r.archive.Name
+	name := filepath.Join(dir, "package")
+	err := r.fetchArchive(ctx, mirror+path, name, 90*time.Second)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if retryErr := r.fetchArchive(ctx, github+path, name, 240*time.Second); retryErr != nil {
+			return errors.Join(err, retryErr)
+		}
+	}
+	defer os.Remove(name)
+	return r.unpack(name, dir)
+}
+
+func (r Release) fetchArchive(ctx context.Context, url, name string, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	body, err := open(ctx, "https://github.com/"+repo+"/releases/download/"+r.Tag+"/"+r.archive.Name)
+	body, err := open(ctx, url)
 	if err != nil {
 		return err
 	}
 	defer body.Close()
-	name := filepath.Join(dir, "package")
 	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	ok := matches(r.archive, io.TeeReader(body, file))
 	if err = file.Close(); err != nil {
+		os.Remove(name)
 		return err
 	}
 	if !ok {
+		os.Remove(name)
 		return errVerify
 	}
-	defer os.Remove(name)
-	return r.unpack(name, dir)
+	return nil
 }
 
 var errVerify = errors.New("发行文件校验失败")
