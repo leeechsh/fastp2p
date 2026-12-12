@@ -23324,16 +23324,34 @@ static void gateway_failed_curl(fastp2p_client *c, CURLcode rv) {
     emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, message);
     close_gateway(c);
 }
+static int nat_discovery_open(fastp2p_client *c, int family);
+static int start_nat_discovery(fastp2p_client *c) {
+    int probing = 0;
+    for (int family = 0; family < OP_FAM_COUNT; ++family) {
+        if (!family_wanted(c, family) || !gateway_has(c, family))
+            continue;
+        probing += nat_discovery_open(c, family);
+    }
+    c->nat_settled = probing ? 0 : 1;
+    return probing;
+}
 static void connect_gateway(fastp2p_client *c) {
+    int first_resolution = !c->gateway_families;
+    int resolved = resolve_any_families(c->host, c->port, FAM_BOTH, &c->gateway, c->gateway_addr);
+    if (resolved)
+        c->gateway_families = resolved;
+    else if (first_resolution) {
+        close_gateway(c);
+        return;
+    }
+    refresh_families(c);
+    if (first_resolution && start_nat_discovery(c))
+        return;
     c->ws = curl_easy_init();
     if (!c->ws) {
         gateway_failed(c);
         return;
     }
-    int resolved = resolve_any_families(c->host, c->port, FAM_BOTH, &c->gateway, c->gateway_addr);
-    if (resolved)
-        c->gateway_families = resolved;
-    refresh_families(c);
     char urlhost[300];
     const char *tls_host = c->tls_host ? c->tls_host : c->host;
     if (strchr(tls_host, ':'))
@@ -27607,7 +27625,7 @@ static void tick_sdwan(fastp2p_client *c) {
         c->sdwan_more = 1;
 }
 
-int fastp2p_client_start(fastp2p_client *c) {
+int fp_client_start(fastp2p_client *c, int retry_gateway_dns) {
     if (!c || c->in_callback || c->running || c->multi)
         return FASTP2P_ESTATE;
     c->stopping = 0;
@@ -27621,7 +27639,8 @@ int fastp2p_client_start(fastp2p_client *c) {
     int found = resolve_any_families(c->host, c->port, FAM_BOTH, &c->gateway, c->gateway_addr);
     if (!found) {
         emit(c, FASTP2P_EVENT_ERROR, 0, FASTP2P_EIO, "gateway DNS resolution failed");
-        return FASTP2P_EIO;
+        if (!retry_gateway_dns)
+            return FASTP2P_EIO;
     }
     c->gateway_families = found;
     if (op_addr_is_fake_ipv4(&c->gateway_addr[OP_FAM_V4]))
@@ -27736,16 +27755,16 @@ int fastp2p_client_start(fastp2p_client *c) {
         nat_discovery_close(&c->nat[family]);
     }
     set_state(c, FASTP2P_CONNECTING, "discovering NAT and connecting to gateway");
-    int probing = 0;
-    for (int family = 0; family < OP_FAM_COUNT; ++family) {
-        if (!family_wanted(c, family) || !gateway_has(c, family))
-            continue;
-        probing += nat_discovery_open(c, family);
-    }
-    c->nat_settled = probing ? 0 : 1;
-    if (!probing)
+    if (!found) {
+        c->nat_settled = 1;
+        close_gateway(c); /* Retry through the normal backoff after local startup. */
+    } else if (!start_nat_discovery(c)) {
         connect_gateway(c);
+    }
     return FASTP2P_OK;
+}
+int fastp2p_client_start(fastp2p_client *c) {
+    return fp_client_start(c, 0);
 }
 int fastp2p_client_step(fastp2p_client *c, unsigned wait_ms) {
     if (!c || !c->running || c->in_callback || c->stepping)

@@ -3,6 +3,7 @@
 #include "fastp2p.h"
 #include "rule_update.h"
 #include <json-c/json.h>
+int fp_client_start(fastp2p_client *client, int retry_gateway_dns);
 int fp_client_tcp_nat_config(fastp2p_client *client, json_object *servers);
 int fp_client_tcp_nat_reconfigure(fastp2p_client *client, json_object *servers);
 int fp_client_stun_config(fastp2p_client *client, json_object *servers);

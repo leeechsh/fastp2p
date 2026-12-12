@@ -395,7 +395,7 @@ static int client_main(int argc, char **argv) {
         fastp2p_client_destroy(client); json_object_put(root); return 1;
     }
     signal(SIGTERM, signal_stop);
-    rv = fastp2p_runtime_stopping() ? 0 : fastp2p_client_start(client);
+    rv = fastp2p_runtime_stopping() ? 0 : fp_client_start(client, managed_ui);
     if (rv && !fastp2p_runtime_stopping())
         config_start_failed = 1;
     if (rv || fastp2p_runtime_stopping())
