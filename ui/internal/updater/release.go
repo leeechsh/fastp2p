@@ -182,6 +182,10 @@ var errVerify = errors.New("发行文件校验失败")
 
 const macBins = "FastPeer.app/Contents/MacOS/"
 
+// macIcon is optional: releases before the app icon have none, and the
+// code signature covers it when present.
+const macIcon = "FastPeer.app/Contents/Resources/AppIcon.icns"
+
 // Extract only exact, fixed members. Archive paths never become output paths.
 func (r Release) unpack(name, dir string) error {
 	top := strings.TrimSuffix(strings.TrimSuffix(r.archive.Name, ".zip"), ".tar.gz") + "/"
@@ -195,6 +199,7 @@ func (r Release) unpack(name, dir string) error {
 		core, ui = macBins+core, macBins+ui
 		wanted["FastPeer.app/Contents/Info.plist"] = true
 		wanted["FastPeer.app/Contents/_CodeSignature/CodeResources"] = true
+		wanted[macIcon] = true
 	}
 	wanted[core], wanted[ui] = true, true
 	extract := func(path string, mode os.FileMode, size int64, src io.Reader) error {
@@ -279,8 +284,8 @@ func (r Release) unpack(name, dir string) error {
 			}
 		}
 	}
-	for _, missing := range wanted {
-		if missing {
+	for key, missing := range wanted {
+		if missing && key != macIcon {
 			return errVerify
 		}
 	}

@@ -133,6 +133,44 @@ func TestPackageDownload(t *testing.T) {
 	}
 }
 
+// Releases before the app icon have no Resources; later ones carry the icon.
+func TestMacIconOptional(t *testing.T) {
+	for _, icon := range []bool{false, true} {
+		var data bytes.Buffer
+		w := zip.NewWriter(&data)
+		members := []string{macBins + "fastp2p", macBins + "fastpeer", "FastPeer.app/Contents/Info.plist", "FastPeer.app/Contents/_CodeSignature/CodeResources"}
+		if icon {
+			members = append(members, macIcon)
+		}
+		for _, name := range members {
+			dst, err := w.Create("fastpeer-1.2.3-macos-arm64/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = io.WriteString(dst, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		archive := filepath.Join(root, "release.zip")
+		if err := os.WriteFile(archive, data.Bytes(), 0644); err != nil {
+			t.Fatal(err)
+		}
+		a, b := names("fastpeer-v1.2.3", "macos-arm64")
+		r := Release{Tag: "fastpeer-v1.2.3", platform: "macos-arm64", archive: asset{Name: a}, core: assetOf(b, []byte(macBins+"fastp2p"))}
+		stage := filepath.Join(root, "stage")
+		if err := r.unpack(archive, stage); err != nil {
+			t.Fatal(icon, err)
+		}
+		if _, err := os.Stat(filepath.Join(stage, filepath.FromSlash(macIcon))); (err == nil) != icon {
+			t.Fatal(icon, err)
+		}
+	}
+}
+
 // Optional local smoke test using an unmodified release, no binaries executed.
 func TestPublishedPackages(t *testing.T) {
 	dir := os.Getenv("FASTPEER_TEST_RELEASE")

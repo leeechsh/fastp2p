@@ -93,6 +93,9 @@ func (l layout) prepare(stage string) error {
 				return err
 			}
 		}
+		if err := os.Chmod(filepath.Join(stage, filepath.Dir(macIcon)), 0755); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return copyProgram(l.uiPath(stage), filepath.Join(stage, l.helper))
 }
