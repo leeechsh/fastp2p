@@ -56,28 +56,31 @@ func icoPNG(ico []byte, size int) []byte {
 
 // The silhouette follows assets/icon.svg in its 1024-unit coordinates: two
 // peers joined by a bar, and the gateway above them, fainter, with dotted
-// lines down to each peer.
+// lines down to each peer. Like the menu bar's own icons it is an 18-point
+// square at 2x with the figure about 15 points wide and lighter strokes
+// than the app icon.
 const (
-	glyphX, glyphY = 214.0, 270.0 // top-left of the drawn area
-	glyphW, glyphH = 50, 36       // pixels: 18 points high at 2x
-	glyphScale     = 426.0 / glyphH
+	glyphW, glyphH = 36, 36 // pixels
+	glyphScale     = 19.0   // icon units per pixel
+	glyphX         = 512 - glyphW/2*glyphScale
+	glyphY         = 487 - glyphH/2*glyphScale
 )
 
 // coverage is how much of the figure covers the point, from 0 to 1.
 func coverage(x, y float64) float64 {
 	in := func(cx, cy, r float64) bool { return (x-cx)*(x-cx)+(y-cy)*(y-cy) <= r*r }
 	// Holes in the peers stay clear, even where the bar crosses them.
-	if in(330, 580, 40) || in(694, 580, 40) {
+	if in(330, 580, 58) || in(694, 580, 58) {
 		return 0
 	}
-	if in(330, 580, 104) || in(694, 580, 104) || (x >= 330 && x <= 694 && math.Abs(y-580) <= 32) {
+	if in(330, 580, 104) || in(694, 580, 104) || (x >= 330 && x <= 694 && math.Abs(y-580) <= 22) {
 		return 1
 	}
 	if in(512, 330, 44) {
 		return 0.6
 	}
 	for _, t := range []float64{0.2, 0.8} {
-		if in(466-56*t, 392+76*t, 16) || in(558+56*t, 392+76*t, 16) {
+		if in(466-56*t, 392+76*t, 20) || in(558+56*t, 392+76*t, 20) {
 			return 0.6
 		}
 	}

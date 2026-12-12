@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the app icons from assets/*.svg (macOS only: qlmanage, iconutil).
+"""Render the app icons from assets/*.svg (macOS only: swift, iconutil).
 
   assets/icon.svg          -> assets/AppIcon.icns   (FastPeer.app)
   assets/icon-windows.svg  -> assets/fastpeer.ico   (fastpeer.exe, via windows-version.py)
@@ -7,7 +7,6 @@
 Run by hand after changing an SVG and commit the results; CI only uses them.
 """
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -15,15 +14,16 @@ import tempfile
 ASSETS = Path(__file__).resolve().parents[1] / 'assets'
 
 
+RENDER = Path(__file__).resolve().with_name('render-svg.swift')
+
+
 def render(svg, size, out):
-    with tempfile.TemporaryDirectory() as d:
-        subprocess.run(['qlmanage', '-t', '-s', str(size), '-o', d, svg],
-                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        png = Path(d) / (Path(svg).name + '.png')
-        width, height = struct.unpack('>II', png.read_bytes()[16:24])
-        if (width, height) != (size, size):
-            raise SystemExit(f'{svg} rendered at {width}x{height}, wanted {size}')
-        shutil.move(png, out)
+    # AppKit draws on a transparent canvas; Quick Look thumbnails are opaque.
+    subprocess.run(['swift', RENDER, svg, str(size), out], check=True)
+    data = Path(out).read_bytes()
+    width, height, depth, kind = struct.unpack('>IIBB', data[16:26])
+    if (width, height) != (size, size) or kind != 6:
+        raise SystemExit(f'{svg} rendered at {width}x{height}, color type {kind}; wanted {size} RGBA')
 
 
 def main():

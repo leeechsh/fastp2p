@@ -128,20 +128,26 @@ func TestViewerMenu(t *testing.T) {
 	}
 }
 
-// The menu bar draws the glyph as a template: an 18 pt high mask at 2x with
-// clear holes in the peers. Windows shows the app icon itself.
+// The menu bar draws the glyph as a template: an 18 pt square mask at 2x
+// with clear holes in the peers. Windows shows the app icon itself.
 func TestTrayIcon(t *testing.T) {
 	g, err := png.Decode(bytes.NewReader(trayGlyph()))
-	if err != nil || g.Bounds().Dx() != glyphW || g.Bounds().Dy() != 36 {
+	if err != nil || g.Bounds().Dx() != glyphW || g.Bounds().Dy() != glyphH {
 		t.Fatal("glyph", err)
 	}
 	alpha := func(x, y int) uint32 { _, _, _, a := g.At(x, y).RGBA(); return a >> 8 }
-	if alpha(0, 0) != 0 || alpha(glyphW/2, 26) != 255 {
-		t.Error("bar or background")
+	px := func(v float64) int { return int(v) }
+	row, hole := px((580-glyphY)/glyphScale), px((330-glyphX)/glyphScale)
+	if alpha(0, 0) != 0 || alpha(glyphW/2, row) != 255 || alpha(hole, row) != 0 {
+		t.Error("bar, hole or background")
 	}
 	w, err := png.Decode(bytes.NewReader(icoPNG(appICO, 32)))
 	if err != nil || w.Bounds().Dx() != 32 {
 		t.Fatal("app icon", err)
+	}
+	// Outside the tile the icon is clear, not white (make-icons.py).
+	if _, _, _, a := w.At(0, 0).RGBA(); a != 0 {
+		t.Error("app icon has an opaque corner")
 	}
 	if icoPNG([]byte("not an icon"), 32) != nil || icoPNG(appICO, 33) != nil {
 		t.Error("bad ICO accepted")
